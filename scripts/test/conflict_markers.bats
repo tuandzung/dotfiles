@@ -159,7 +159,7 @@ setup() {
   cd "${BATS_TEST_TMPDIR}" || return 1
   run bash "${HOOK}"
   [ "${status}" -ne 0 ]
-  [[ "${output}" == *"git diff --check failed"* ]]
+  [[ "${output}" == *"git diff failed"* ]]
 }
 
 @test "a pure rename of a file that already holds a marker passes" {
@@ -224,4 +224,21 @@ ATTR
   [[ "${output}" == *"c-unset.txt:1"* ]]
   [[ "${output}" == *"d-set.txt:1"* ]]
   [[ "${output}" == *"e-allowed.txt:1"* ]]
+}
+
+@test "a ======= underline or a lone ||||||| line is content, not a conflict" {
+  printf 'Install\n=======\n\nRun it.\n' > README.md
+  printf 'a ||||||| b\n|||||||\n' > table.txt
+  git add README.md table.txt
+  run bash "${HOOK}"
+  [ "${status}" -eq 0 ]
+  [ -z "${output}" ]
+}
+
+@test "a bare marker with a CRLF ending is caught" {
+  printf 'x\r\n<<<<<<<\r\n' > win.txt
+  git add win.txt
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"win.txt:2"* ]]
 }

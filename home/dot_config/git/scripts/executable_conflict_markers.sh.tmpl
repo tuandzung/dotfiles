@@ -6,6 +6,9 @@
 # markers, and point at the exact lines. A file that carries markers on purpose,
 # such as a document explaining a conflict or a test fixture, opts out with the
 # `conflict-markers=allowed` gitattribute.
+# Only lines the commit adds count, and a `=======` or `|||||||` line only next
+# to an added `<<<<<<<` or `>>>>>>>` in the same file; conflict-marker-size is
+# honoured. A rebase never runs pre-commit, so its commits go unchecked.
 {{ template "git/hooks/modern_bash.sh.tmpl" . }}
 # dybatpho falls back to these unprefixed names, which a project's own env sets
 # for itself (LOG_LEVEL=WARNING aborts it); DYBATPHO_LOG_* still applies.
@@ -14,37 +17,97 @@ dybatpho_init="{{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh"
 # Fail open: a moved, half checked out or broken library must not block every
 # commit. Try it in a throwaway subshell, where its own exit cannot reach us.
 # shellcheck source=/dev/null
-if ! (. "${dybatpho_init}" && declare -F dybatpho::register_common_handlers \
-  dybatpho::die) &> /dev/null; then
+if ! (. "${dybatpho_init}" --modules file && declare -F dybatpho::register_common_handlers \
+  dybatpho::die dybatpho::expect_args dybatpho::create_temp) &> /dev/null; then
   echo "conflict_markers.sh: could not load dybatpho from ${dybatpho_init}, check skipped" >&2
   exit 0
 fi
 # shellcheck source=/dev/null
-. "${dybatpho_init}" || exit 0
+. "${dybatpho_init}" --modules file || exit 0
 dybatpho::register_common_handlers
+
+#######################################
+# @description Print the staged line numbers of a file's conflict markers. A
+# `=======` or `|||||||` line counts only when the file also adds an opener or
+# a closer, so a Markdown underline under a 7-letter title is content.
+# @arg $1 number Marker size, the conflict-marker-size attribute or 7
+# @stdin The file's `git diff -U0` output
+# @stdout One staged line number per marker
+#######################################
+function _marker_lines {
+  local size
+  dybatpho::expect_args size -- "$@"
+  awk -v size="${size}" '
+    BEGIN {
+      for (i = 0; i < size; i++) { lt = lt "<"; gt = gt ">"; eq = eq "="; bar = bar "\\|" }
+      end = "([[:space:]]|$)"
+    }
+    # "@@ -a,b +c,d @@": the added lines start at line c of the staged file.
+    /^@@ / { split($3, start, ","); n = substr(start[1], 2) + 0; hunk = 1; next }
+    # Removed lines and "\ No newline at end of file" do not move the count.
+    !hunk || !/^\+/ { next }
+    {
+      line = substr($0, 2)
+      if (line ~ ("^" lt end) || line ~ ("^" gt end)) { opened = 1; hits[++count] = n }
+      else if (line ~ ("^" eq end) || line ~ ("^" bar end)) { hits[++count] = n }
+      n++
+    }
+    END { if (opened) for (i = 1; i <= count; i++) print hits[i] }
+  '
+}
 
 #######################################
 # @description Reject the commit when its staged changes add a conflict marker
 # @noargs
 #######################################
 function _main {
-  # git's own check: only the lines this commit adds, in the staged content,
-  # with the line number in the staged file. It also reports whitespace
-  # errors, which are left to the repository's own lint.
-  # ponytail: a marker already committed earlier is not caught.
-  local check status=0
-  check="$(git diff --cached --check)" || status=$?
-  ((status == 0 || status == 2)) || dybatpho::die "git diff --check failed"
-  local markers
-  markers="$(grep -E ':[0-9]+: leftover conflict marker$' <<< "${check}")" || return 0
+  local -a diff_opts=(--no-color --no-ext-diff --no-textconv -M)
+  # Candidates: staged files whose changes touch a line starting like an opener
+  # or a closer, with the source of a rename, so a pure move adds no line.
+  # ponytail: this prefilter assumes conflict-marker-size is 7 or more.
+  # A file, not a process substitution, so a failing git diff is not read as
+  # a commit with nothing to check.
+  local listing
+  dybatpho::create_temp listing ".list"
+  git --literal-pathspecs diff --cached -z --name-status "${diff_opts[@]}" \
+    -G '^(<<<<<<<|>>>>>>>)' > "${listing}" || dybatpho::die "git diff failed"
+  local -a candidates=()
+  local -A source_of=()
+  local field path from
+  while IFS= read -r -d '' field && IFS= read -r -d '' path; do
+    from=""
+    if [[ "${field}" == [RC]* ]]; then
+      from="${path}"
+      # dyshellint disable=BSG098 reads the listing, the loop's own stdin
+      IFS= read -r -d '' path
+    fi
+    candidates+=("${path}")
+    source_of["${path}"]="${from}"
+  done < "${listing}"
+  ((${#candidates[@]})) || return 0
+
   # Attributes as staged, so the opt-out is the one being committed.
-  # ponytail: one check-attr per marker line, batch per path if that ever shows.
-  local line attr found=""
-  while IFS= read -r line; do
-    attr="$(git check-attr --cached conflict-markers -- "${line%:*:*}")"
-    [[ "${attr}" != *": conflict-markers: allowed" ]] || continue
-    found+=$'\n'"${line}"
-  done <<< "${markers}"
+  local -A allowed=() size=()
+  local attr value
+  while IFS= read -r -d '' path && IFS= read -r -d '' attr && IFS= read -r -d '' value; do
+    if [[ "${attr}=${value}" == "conflict-markers=allowed" ]]; then
+      allowed["${path}"]=1
+    elif [[ "${attr}" == conflict-marker-size && "${value}" =~ ^[0-9]+$ ]]; then
+      size["${path}"]="${value}"
+    fi
+  done < <(printf '%s\0' "${candidates[@]+"${candidates[@]}"}" \
+    | git check-attr --cached -z --stdin conflict-markers conflict-marker-size)
+
+  local lines line found=""
+  for path in "${candidates[@]+"${candidates[@]}"}"; do
+    [[ -z "${allowed["${path}"]:-}" ]] || continue
+    from="${source_of["${path}"]}"
+    lines="$(git --literal-pathspecs diff --cached -U0 "${diff_opts[@]}" \
+      -- ${from:+"${from}"} "${path}" | _marker_lines "${size["${path}"]:-7}")"
+    while IFS= read -r line; do
+      [[ -z "${line}" ]] || found+=$'\n'"${path}:${line}"
+    done <<< "${lines}"
+  done
   [[ -z "${found}" ]] || dybatpho::die "Staged changes still hold conflict markers:${found}"
 }
 
