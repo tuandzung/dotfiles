@@ -100,12 +100,24 @@ function _main {
   done < <(printf '%s\0' "${candidates[@]+"${candidates[@]}"}" \
     | git check-attr --cached -z --stdin conflict-markers conflict-marker-size)
 
-  local lines line found=""
+  # Finishing a merge or a cherry-pick: a line the other side brought is not
+  # this commit's doing, so a marker counts only when it is new to both sides.
+  # ponytail: an octopus merge is compared with its first head only.
+  local other
+  other="$(git rev-parse -q --verify MERGE_HEAD || git rev-parse -q --verify CHERRY_PICK_HEAD)" || other=""
+
+  local lines theirs line found=""
   for path in "${candidates[@]+"${candidates[@]}"}"; do
     [[ -z "${allowed["${path}"]:-}" ]] || continue
     from="${source_of["${path}"]}"
     lines="$(git --literal-pathspecs diff --cached -U0 "${diff_opts[@]}" \
       -- ${from:+"${from}"} "${path}" | _marker_lines "${size["${path}"]:-7}")"
+    if [[ -n "${other}" && -n "${lines}" ]]; then
+      # Staged line numbers are the same in both diffs.
+      theirs="$(git --literal-pathspecs diff --cached -U0 "${diff_opts[@]}" "${other}" \
+        -- "${path}" | _marker_lines "${size["${path}"]:-7}")"
+      lines="$(grep -Fx -f <(printf '%s\n' "${theirs}") <<< "${lines}")" || lines=""
+    fi
     while IFS= read -r line; do
       [[ -z "${line}" ]] || found+=$'\n'"${path}:${line}"
     done <<< "${lines}"

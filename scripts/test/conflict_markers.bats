@@ -253,3 +253,45 @@ ATTR
   [[ "${output}" == *"deps.lock:2"* ]]
   [[ "${output}" == *"blob.dat:2"* ]]
 }
+
+# @description Branch topic off main, each side changing x.txt; topic also
+# brings fixture.txt holding a marker, committed without the hook.
+make_conflicting_topic() {
+  printf 'base\n' > x.txt
+  git add x.txt
+  git commit -q --no-verify -m init
+  git switch -q -c topic
+  printf 'theirs\n' > x.txt
+  printf '<<<<<<< from a colleague\n' > fixture.txt
+  git add x.txt fixture.txt
+  git commit -q --no-verify -m topic
+  git switch -q main
+  printf 'ours\n' > x.txt
+  git commit -q --no-verify -am main
+}
+
+@test "finishing a merge checks only what the resolution adds" {
+  make_conflicting_topic
+  run git merge topic
+  [ "${status}" -ne 0 ]
+  printf 'resolved\n' > x.txt
+  git add x.txt
+  run bash "${HOOK}"
+  [ "${status}" -eq 0 ]
+  printf 'resolved\n>>>>>>> topic\n' > x.txt
+  git add x.txt
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"x.txt:2"* ]]
+  [[ "${output}" != *"fixture.txt"* ]]
+}
+
+@test "finishing a cherry-pick checks only what the resolution adds" {
+  make_conflicting_topic
+  run git cherry-pick topic
+  [ "${status}" -ne 0 ]
+  printf 'resolved\n' > x.txt
+  git add x.txt
+  run bash "${HOOK}"
+  [ "${status}" -eq 0 ]
+}
