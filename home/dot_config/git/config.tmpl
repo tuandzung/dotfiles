@@ -203,6 +203,10 @@
         # Remove a clean worktree once a merge brought its branch in, keep the branch
         event = post-merge
         command = ~/.config/git/scripts/worktree_cleanup.sh
+[hook "conflict-markers"]
+        # Reject a commit that adds a conflict marker (opt out: conflict-markers=allowed)
+        event = pre-commit
+        command = ~/.config/git/scripts/conflict_markers.sh
 {{- /* Hooks for one event run in the order listed: strip before the check. */}}
 [hook "strip-agent-credit"]
         # Drop the lines where an AI agent credits itself in the message

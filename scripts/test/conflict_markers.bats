@@ -1,0 +1,163 @@
+#!/usr/bin/env bats
+# @file conflict_markers.bats
+# @brief Tests for home/dot_config/git/scripts/executable_conflict_markers.sh.tmpl
+# @description
+#   Runs the rendered hook by hand in a throwaway repository with staged
+#   content, the way git's `pre-commit` event calls it, and checks what it
+#   lets through.
+
+setup_file() {
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+  command -v chezmoi > /dev/null || skip "chezmoi is not installed"
+  local root
+  root="$(realpath "${BATS_TEST_DIRNAME}/../..")"
+  HOOK="${BATS_FILE_TMPDIR}/conflict_markers.sh"
+  chezmoi execute-template --source "${root}" \
+    --file "${root}/home/dot_config/git/scripts/executable_conflict_markers.sh.tmpl" > "${HOOK}"
+  # Only this hook's entries leave the rendered config: the test never prints it.
+  HOOKS="${BATS_FILE_TMPDIR}/hooks"
+  chezmoi execute-template --source "${root}" \
+    --file "${root}/home/dot_config/git/config.tmpl" > "${BATS_FILE_TMPDIR}/config"
+  git config --file "${BATS_FILE_TMPDIR}/config" \
+    --get-regexp '^hook\.conflict-markers\.' > "${HOOKS}" || true
+  export HOOK HOOKS
+}
+
+# @description Commit for real, with this hook's entries from the rendered git
+# config and its script under a throwaway HOME.
+setup_hooks() {
+  local version
+  version="$(git version | cut -d' ' -f3)"
+  [[ "$(printf '%s\n' 2.54 "${version}" | sort -V | head -n1)" == 2.54 ]] \
+    || skip "git ${version} predates hooks from config"
+  export HOME="${BATS_TEST_TMPDIR}/home"
+  export GIT_CONFIG_GLOBAL="${HOME}/.gitconfig"
+  mkdir -p "${HOME}/.config/git/scripts"
+  install -m 755 "${HOOK}" "${HOME}/.config/git/scripts/conflict_markers.sh"
+  local key value
+  while read -r key value; do
+    git config --global --add "${key}" "${value}"
+  done < "${HOOKS}"
+}
+
+setup() {
+  export GIT_CONFIG_GLOBAL="${BATS_TEST_TMPDIR}/gitconfig" GIT_CONFIG_NOSYSTEM=1
+  export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+  REPO="${BATS_TEST_TMPDIR}/repo"
+  git init -q -b main "${REPO}"
+  cd "${REPO}" || return 1
+}
+
+@test "a staged conflict marker is rejected, pointing at its line" {
+  printf 'one\n<<<<<<< HEAD\ntwo\n=======\nthree\n>>>>>>> topic\n' > notes.txt
+  git add notes.txt
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"notes.txt:2"* ]]
+  [[ "${output}" == *"notes.txt:4"* ]]
+  [[ "${output}" == *"notes.txt:6"* ]]
+}
+
+@test "staged whitespace errors and unstaged markers pass silently" {
+  printf 'trailing \n' > clean.txt
+  git add clean.txt
+  # The marker is only in the work tree: it is not what gets committed.
+  printf '<<<<<<< HEAD\n' >> clean.txt
+  run bash "${HOOK}"
+  [ "${status}" -eq 0 ]
+  [ -z "${output}" ]
+}
+
+@test "a file with conflict-markers=allowed opts out, the others are still checked" {
+  mkdir fixtures
+  printf 'fixtures/** conflict-markers=allowed\n' > .gitattributes
+  printf '<<<<<<< HEAD\n' > fixtures/merge.txt
+  git add .gitattributes fixtures/merge.txt
+  run bash "${HOOK}"
+  [ "${status}" -eq 0 ]
+  printf 'x\n>>>>>>> topic\n' > code.txt
+  git add code.txt
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"code.txt:2"* ]]
+  [[ "${output}" != *"fixtures/merge.txt"* ]]
+}
+
+@test "a path with spaces, colons or accents is named as it is, and can opt out" {
+  printf '"ok: café.md" conflict-markers=allowed\n' > .gitattributes
+  printf '<<<<<<< HEAD\n' > 'ok: café.md'
+  printf '<<<<<<< HEAD\n' > 'bad: café.md'
+  git add .gitattributes 'ok: café.md' 'bad: café.md'
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"bad: café.md:1"* ]]
+  [[ "${output}" != *"ok: café.md"* ]]
+}
+
+@test "without a working dybatpho the commit goes through unchecked, with a warning" {
+  # A moved, half checked out or broken library must not block every commit.
+  local lib libs="${BATS_TEST_TMPDIR}/lib"
+  mkdir -p "${libs}/bare" "${libs}/empty"
+  cp "${BATS_TEST_DIRNAME}/../lib/dybatpho/init.sh" "${libs}/bare/init.sh"
+  touch "${libs}/empty/init.sh"
+  printf '<<<<<<< HEAD\n' > notes.txt
+  git add notes.txt
+  for lib in gone bare empty; do
+    sed "s|\"[^\"]*/scripts/lib/dybatpho/init.sh\"|\"${libs}/${lib}/init.sh\"|" \
+      "${HOOK}" > "${BATS_TEST_TMPDIR}/nolib.sh"
+    run bash "${BATS_TEST_TMPDIR}/nolib.sh"
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"could not load dybatpho"*"skipped"* ]]
+    [[ "${output}" != *"command not found"* ]]
+  done
+}
+
+@test "a project's own LOG_LEVEL and LOG_FILE never reach the hook" {
+  printf '<<<<<<< HEAD\n' > notes.txt
+  git add notes.txt
+  LOG_LEVEL=WARNING LOG_FILE=app.log run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"notes.txt:1"* ]]
+  [ ! -e app.log ]
+}
+
+@test "a real commit with a staged marker is refused, also with commit -a" {
+  setup_hooks
+  printf 'one\n' > notes.txt
+  git add notes.txt
+  git commit -q -m "init"
+  printf '<<<<<<< HEAD\n' >> notes.txt
+  run git commit -q -a -m "feat: add notes"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"notes.txt:2"* ]]
+  git add notes.txt
+  run git commit -q -m "feat: add notes"
+  [ "${status}" -ne 0 ]
+  run git log --format=%s
+  [ "${output}" = "init" ]
+}
+
+@test "a line that only mentions a conflict marker is not taken for one" {
+  # git echoes a line with a whitespace error, here a space before a tab.
+  printf ' \tsee: leftover conflict marker\n \tsee:1: leftover conflict marker, then more\n' > ws.txt
+  git add ws.txt
+  run bash "${HOOK}"
+  [ "${status}" -eq 0 ]
+  [ -z "${output}" ]
+}
+
+@test "an opt-out that is not staged does not count" {
+  printf '<<<<<<< HEAD\n' > notes.txt
+  git add notes.txt
+  printf 'notes.txt conflict-markers=allowed\n' > .gitattributes
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"notes.txt:1"* ]]
+}
+
+@test "a failing git diff is reported, never read as a clean commit" {
+  cd "${BATS_TEST_TMPDIR}" || return 1
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"git diff --check failed"* ]]
+}
