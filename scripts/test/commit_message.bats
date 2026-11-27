@@ -22,7 +22,8 @@ setup_file() {
   HOOKS="${BATS_FILE_TMPDIR}/hooks"
   chezmoi execute-template --source "${root}" \
     --file "${root}/home/dot_config/git/config.tmpl" > "${BATS_FILE_TMPDIR}/config"
-  git config --file "${BATS_FILE_TMPDIR}/config" --get-regexp '^hook\.' > "${HOOKS}" || true
+  git config --file "${BATS_FILE_TMPDIR}/config" \
+    --get-regexp '^hook\.(strip-agent-credit|commit-message)\.' > "${HOOKS}" || true
   export HOOK STRIP HOOKS
 }
 
