@@ -61,7 +61,9 @@ function _marker_lines {
 # @noargs
 #######################################
 function _main {
-  local -a diff_opts=(--no-color --no-ext-diff --no-textconv -M)
+  # --text: a lockfile marked -diff, or a file with a NUL byte, still counts.
+  # It costs about 0.3s on a changed 50 MB binary.
+  local -a diff_opts=(--no-color --no-ext-diff --no-textconv -M --text)
   # Candidates: staged files whose changes touch a line starting like an opener
   # or a closer, with the source of a rename, so a pure move adds no line.
   # ponytail: this prefilter assumes conflict-marker-size is 7 or more.

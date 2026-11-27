@@ -242,3 +242,14 @@ ATTR
   [ "${status}" -ne 0 ]
   [[ "${output}" == *"win.txt:2"* ]]
 }
+
+@test "a file git treats as binary, by -diff or a NUL byte, is still checked" {
+  printf '*.lock -diff\n' > .gitattributes
+  printf 'a\n<<<<<<< HEAD\n' > deps.lock
+  printf 'x\0y\n>>>>>>> topic\n' > blob.dat
+  git add .gitattributes deps.lock blob.dat
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"deps.lock:2"* ]]
+  [[ "${output}" == *"blob.dat:2"* ]]
+}
