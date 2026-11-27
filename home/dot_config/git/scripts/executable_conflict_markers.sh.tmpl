@@ -122,7 +122,9 @@ function _main {
       [[ -z "${line}" ]] || found+=$'\n'"${path}:${line}"
     done <<< "${lines}"
   done
-  [[ -z "${found}" ]] || dybatpho::die "Staged changes still hold conflict markers:${found}"
+  [[ -z "${found}" ]] || dybatpho::die "Staged changes still hold conflict markers:${found}
+Resolve them, or, for a file that holds markers on purpose, commit a
+.gitattributes line such as '<path> conflict-markers=allowed'."
 }
 
 _main

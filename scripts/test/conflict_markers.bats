@@ -295,3 +295,11 @@ make_conflicting_topic() {
   run bash "${HOOK}"
   [ "${status}" -eq 0 ]
 }
+
+@test "a rejection names the committed opt-out" {
+  printf '<<<<<<< HEAD\n' > notes.txt
+  git add notes.txt
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *".gitattributes"*"conflict-markers=allowed"* ]]
+}
