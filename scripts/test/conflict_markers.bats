@@ -163,6 +163,8 @@ setup() {
 }
 
 @test "a pure rename of a file that already holds a marker passes" {
+  # Even where renames are off by default.
+  git config --global diff.renames false
   printf 'one\n<<<<<<< HEAD\n' > old.txt
   git add old.txt
   git commit -q --no-verify -m init
@@ -229,7 +231,9 @@ ATTR
 @test "a ======= underline or a lone ||||||| line is content, not a conflict" {
   printf 'Install\n=======\n\nRun it.\n' > README.md
   printf 'a ||||||| b\n|||||||\n' > table.txt
-  git add README.md table.txt
+  # A longer run is no marker either, so this underline stays content too.
+  printf '<<<<<<<<<< heredoc\nSummary\n=======\n' > shell.md
+  git add README.md table.txt shell.md
   run bash "${HOOK}"
   [ "${status}" -eq 0 ]
   [ -z "${output}" ]
@@ -302,4 +306,39 @@ make_conflicting_topic() {
   run bash "${HOOK}"
   [ "${status}" -ne 0 ]
   [[ "${output}" == *".gitattributes"*"conflict-markers=allowed"* ]]
+}
+
+@test "line numbers stay right across the odd corners of a diff" {
+  printf 'a' > tail.txt
+  git add tail.txt
+  git commit -q --no-verify -m init
+  # Before the marker: an added "++x" line, which reads as "+++x", and the old
+  # last line without a newline, which adds a "\ No newline" line.
+  printf 'a\n++x\n<<<<<<< HEAD\n' > tail.txt
+  # One added line: the hunk header "@@ -0,0 +1 @@" has no count.
+  printf '>>>>>>> topic\n' > one.txt
+  git add tail.txt one.txt
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"tail.txt:3"* ]]
+  [[ "${output}" == *"one.txt:1"* ]]
+}
+
+@test "only the marker lines of a conflict are named, not its content" {
+  printf 'one\n<<<<<<< HEAD\ntwo\n<<<<<<<<<< longer run\n=======\nthree\n>>>>>>> topic\n' > notes.txt
+  git add notes.txt
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"notes.txt:2"* && "${output}" == *"notes.txt:5"* ]]
+  [[ "${output}" == *"notes.txt:7"* ]]
+  [[ "${output}" != *"notes.txt:1"* && "${output}" != *"notes.txt:3"* ]]
+  [[ "${output}" != *"notes.txt:4"* && "${output}" != *"notes.txt:6"* ]]
+}
+
+@test "a file whose name reads like pathspec magic is still checked" {
+  printf '<<<<<<< HEAD\n' > ':x.txt'
+  git add -- ':(literal):x.txt'
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *":x.txt:1"* ]]
 }
