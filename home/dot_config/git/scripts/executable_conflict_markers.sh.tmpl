@@ -43,9 +43,9 @@ function _marker_lines {
       end = "([[:space:]]|$)"
     }
     # "@@ -a,b +c,d @@": the added lines start at line c of the staged file.
-    /^@@ / { split($3, start, ","); n = substr(start[1], 2) + 0; hunk = 1; next }
+    /^@@ / { split($3, start, ","); n = substr(start[1], 2) + 0; next }
     # Removed lines and "\ No newline at end of file" do not move the count.
-    !hunk || !/^\+/ { next }
+    !/^\+/ { next }
     {
       line = substr($0, 2)
       if (line ~ ("^" lt end) || line ~ ("^" gt end)) { opened = 1; hits[++count] = n }
@@ -71,14 +71,14 @@ function _main {
   # a commit with nothing to check.
   local listing
   dybatpho::create_temp listing ".list"
-  git --literal-pathspecs diff --cached -z --name-status "${diff_opts[@]}" \
+  git diff --cached -z --name-status "${diff_opts[@]}" \
     -G '^(<<<<<<<|>>>>>>>)' > "${listing}" || dybatpho::die "git diff failed"
   local -a candidates=()
   local -A source_of=()
   local field path from
   while IFS= read -r -d '' field && IFS= read -r -d '' path; do
     from=""
-    if [[ "${field}" == [RC]* ]]; then
+    if [[ "${field}" == R* ]]; then
       from="${path}"
       # dyshellint disable=BSG098 reads the listing, the loop's own stdin
       IFS= read -r -d '' path
