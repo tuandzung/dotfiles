@@ -161,3 +161,67 @@ setup() {
   [ "${status}" -ne 0 ]
   [[ "${output}" == *"git diff --check failed"* ]]
 }
+
+@test "a pure rename of a file that already holds a marker passes" {
+  printf 'one\n<<<<<<< HEAD\n' > old.txt
+  git add old.txt
+  git commit -q --no-verify -m init
+  git mv old.txt new.txt
+  run bash "${HOOK}"
+  [ "${status}" -eq 0 ]
+}
+
+@test "a rename that also adds a marker is caught" {
+  printf 'one\n' > old.txt
+  git add old.txt
+  git commit -q --no-verify -m init
+  git mv old.txt new.txt
+  printf '<<<<<<< HEAD\n' >> new.txt
+  git add new.txt
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"new.txt:2"* ]]
+}
+
+@test "conflict-marker-size moves the bar: shorter runs are content" {
+  printf 'doc.md conflict-marker-size=32\n' > .gitattributes
+  printf 'Install\n<<<<<<< not a marker\n=======\n>>>>>>> not a marker\n' > doc.md
+  git add .gitattributes doc.md
+  run bash "${HOOK}"
+  [ "${status}" -eq 0 ]
+}
+
+@test "a marker with a CRLF ending or in a file whose mode changed is caught" {
+  printf 'one\n' > run.sh
+  git add run.sh
+  git commit -q --no-verify -m init
+  chmod +x run.sh
+  printf '<<<<<<< HEAD\n' >> run.sh
+  printf 'x\r\n>>>>>>> topic\r\n' > win.txt
+  git add run.sh win.txt
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"run.sh:2"* ]]
+  [[ "${output}" == *"win.txt:2"* ]]
+}
+
+@test "only conflict-markers=allowed opts out, whatever sorts first" {
+  cat > .gitattributes << 'ATTR'
+a-ok.txt conflict-markers=allowed
+b-no.txt conflict-markers=no
+c-unset.txt -conflict-markers
+d-set.txt conflict-markers
+ATTR
+  local f
+  for f in a-ok.txt b-no.txt c-unset.txt d-set.txt e-allowed.txt; do
+    printf '<<<<<<< HEAD\n' > "${f}"
+  done
+  git add .gitattributes ./*.txt
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" != *"a-ok.txt"* ]]
+  [[ "${output}" == *"b-no.txt:1"* ]]
+  [[ "${output}" == *"c-unset.txt:1"* ]]
+  [[ "${output}" == *"d-set.txt:1"* ]]
+  [[ "${output}" == *"e-allowed.txt:1"* ]]
+}
