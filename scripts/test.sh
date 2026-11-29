@@ -5,6 +5,9 @@
 # validations on their own. The runner is the bats bundled with the dybatpho
 # submodule, falling back to a bats already on `PATH`.
 SCRIPT_DIR="$(realpath "$(dirname "${BASH_SOURCE[0]}")")"
+# Only --secrets may let the secrets schema read decrypted secrets: one left
+# exported in the shell must not reach --all or --changed.
+unset DOTFILES_CHECK_SECRETS
 # The library lives in a submodule, which a fresh clone or a new worktree
 # does not populate. Fetch it before sourcing, or nothing below is defined.
 if [[ ! -f "${SCRIPT_DIR}/lib/dybatpho/init.sh" ]]; then
@@ -150,7 +153,8 @@ function _main {
       "${SCRIPT_DIR}/test/pkgs_schema.bats"
   fi
   if [[ "${SECRETS}" == "true" ]]; then
-    exec "${BATS_CMD}" --print-output-on-failure --verbose-run \
+    # The only run that reads decrypted secrets: the file skips itself otherwise.
+    DOTFILES_CHECK_SECRETS=1 exec "${BATS_CMD}" --print-output-on-failure --verbose-run \
       "${SCRIPT_DIR}/test/secrets_schema.bats"
   fi
   if [[ "${ALL}" == "true" ]]; then
