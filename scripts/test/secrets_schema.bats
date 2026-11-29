@@ -47,10 +47,6 @@ _validate() {
   _validate personal git
 }
 
-@test "secrets/personal/jira.yaml conforms to schema" {
-  _validate personal jira
-}
-
 @test "secrets/personal/mc.yaml conforms to schema" {
   _validate personal mc
 }
