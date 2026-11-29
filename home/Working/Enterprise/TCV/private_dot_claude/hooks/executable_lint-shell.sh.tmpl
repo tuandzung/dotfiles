@@ -59,8 +59,11 @@ fi
 
 # The committed version is the baseline. A finding is keyed by its text after
 # `path:line:col: `, so a finding that only moved lines still matches, and
-# each key is numbered by occurrence, so a second copy of an old finding
-# counts as new.
+# each baseline finding matches once, so a second copy counts as new. Some
+# messages change wording with the code around them (BSG020 reads "no file
+# header" or "file header is missing ..."), so a finding left unmatched may
+# still take a leftover baseline finding of the same rule: only a rule that
+# fires more often than before reports anything.
 dir="$(dybatpho::path_dirname "${file}")"
 # The edited file may sit in a repository nobody vetted, whose own config
 # could name a program for git to run. Read only objects (no index, so no
@@ -80,8 +83,14 @@ fi
 # shellcheck disable=SC2016 # an awk program, its $0 is awk's
 new="$(awk '
   function key(line) { return sub(/^[^:]*:[0-9]+:[0-9]+: /, "", line) ? line : "" }
-  FNR == NR { k = key($0); if (k != "") base[k "\t" ++seen[k]] = 1; next }
-  { k = key($0); if (k != "" && !((k "\t" ++cur[k]) in base)) print }
+  function rule(k) { return match(k, /\[[A-Z]+[0-9]+\]/) ? substr(k, RSTART, RLENGTH) : k }
+  FNR == NR { k = key($0); if (k != "") base[k]++; next }
+  { k = key($0); if (k == "") next
+    if (base[k] > 0) base[k]--; else { left[++n] = $0; lkey[n] = k } }
+  END {
+    for (k in base) spare[rule(k)] += base[k]
+    for (i = 1; i <= n; i++) if (spare[rule(lkey[i])]-- <= 0) print left[i]
+  }
 ' <(printf '%s\n' "${baseline}") <(printf '%s\n' "${output}"))"
 [[ -n "${new}" ]] || exit 0
 
