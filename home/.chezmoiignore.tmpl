@@ -84,15 +84,6 @@ Library
 .config/swayosd
 Wallpapers
 {{-   else }}
-{{-     if eq .browser "ZEN" }}
-.mozilla
-.config/firefox/profiles
-Library/Application\ Support/Firefox
-{{-     else }}
-.zen
-.config/zen
-Library/Application\ Support/zen
-{{-     end }}
 {{-     if and (eq .chezmoi.os "linux") (eq .chezmoi.osRelease.id "gentoo") }}
 .config/systemd
 {{-     end }}
@@ -104,6 +95,18 @@ Library/Application\ Support/zen
 .config/hypr/hyprland.conf
 .config/hypr/hyprpaper.conf
 {{-     end }}
+{{-   end }}
+{{- end }}
+
+{{- if not .isHeadless }}
+{{-   if eq .browser "ZEN" }}
+.mozilla
+.config/firefox/profiles
+Library/Application Support/Firefox
+{{-   else }}
+.zen
+.config/zen
+Library/Application Support/zen
 {{-   end }}
 {{- end }}
 
