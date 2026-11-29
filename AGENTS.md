@@ -108,8 +108,11 @@ scripts/test.sh --all          # every bats file, once before a merge
 - The runner uses the bats bundled with dybatpho, else one on `PATH`. When
   both are missing, fetch it with
   `git -C scripts/lib/dybatpho submodule update --init --recursive`.
-- `--secrets` points at a `secrets_schema.bats` that does not exist yet, so it
-  fails until that file is written; report the failure, do not skip it.
+- `--secrets` checks each decrypted `secrets/data/<identity>/<area>.yaml`
+  against `schemas/secrets/<area>.schema.yaml` with `ys`, skipping a file
+  that is not decrypted. An agent runs it only inside the sandbox, where
+  `secrets/` cannot be read and every case skips: never turn the sandbox off
+  for it. Only the user's own run checks the real files.
 
 Say which checks ran.
 
