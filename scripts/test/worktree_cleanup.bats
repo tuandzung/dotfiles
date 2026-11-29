@@ -78,7 +78,8 @@ setup() {
   git worktree add -q -b sm "${REPO}/.worktrees/sm"
   git -C "${REPO}/.worktrees/sm" submodule update -q --init
   git -C "${REPO}/.worktrees/sm/lib" commit -q --allow-empty -m unpushed
-  git -C "${REPO}/.worktrees/sm" add lib
+  # Newer git skips an `ignore = all` submodule on add unless forced.
+  git -C "${REPO}/.worktrees/sm" add --force lib
   git -C "${REPO}/.worktrees/sm" commit -q -m bump
   git merge -q --ff-only sm
   run bash "${HOOK}"
