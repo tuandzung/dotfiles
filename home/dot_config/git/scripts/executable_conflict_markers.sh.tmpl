@@ -17,13 +17,13 @@ dybatpho_init="{{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh"
 # Fail open: a moved, half checked out or broken library must not block every
 # commit. Try it in a throwaway subshell, where its own exit cannot reach us.
 # shellcheck source=/dev/null
-if ! (. "${dybatpho_init}" --modules file && declare -F dybatpho::register_common_handlers \
-  dybatpho::die dybatpho::expect_args dybatpho::create_temp) &> /dev/null; then
+if ! (. "${dybatpho_init}" && declare -F dybatpho::register_common_handlers \
+  dybatpho::die dybatpho::expect_args) &> /dev/null; then
   echo "conflict_markers.sh: could not load dybatpho from ${dybatpho_init}, check skipped" >&2
   exit 0
 fi
 # shellcheck source=/dev/null
-. "${dybatpho_init}" --modules file || exit 0
+. "${dybatpho_init}" || exit 0
 dybatpho::register_common_handlers
 
 #######################################
@@ -60,6 +60,42 @@ function _marker_lines {
 }
 
 #######################################
+# @description List the staged files whose changes touch a line starting like
+# an opener or a closer, read with the caller's `diff_opts`.
+# ponytail: this prefilter assumes conflict-marker-size is 7 or more.
+# @arg $1 string Name of the array that receives the paths
+# @arg $2 string Name of the associative array that receives each path's
+#   rename source, empty when it was not renamed
+#######################################
+function _list_candidates {
+  local __list_paths __list_sources
+  dybatpho::expect_args __list_paths __list_sources -- "$@"
+  local -n __paths="${__list_paths}" __sources="${__list_sources}"
+  # The listing ends with a record only a successful git diff writes, so a
+  # failure is not read as a commit with nothing to check. No temp file: an
+  # unusable TMPDIR must not block every commit.
+  local field path from complete=""
+  while IFS= read -r -d '' field; do
+    if [[ "${field}" == "--end--" ]]; then
+      complete=1
+      break
+    fi
+    from=""
+    # dyshellint disable=BSG098 reads the listing, the loop's own stdin
+    IFS= read -r -d '' path
+    if [[ "${field}" == R* ]]; then
+      from="${path}"
+      # dyshellint disable=BSG098 reads the listing, the loop's own stdin
+      IFS= read -r -d '' path
+    fi
+    __paths+=("${path}")
+    __sources["${path}"]="${from}"
+  done < <(git diff --cached -z --name-status "${diff_opts[@]}" -G '^(<<<<<<<|>>>>>>>)' \
+    && printf -- '--end--\0')
+  [[ -n "${complete}" ]] || dybatpho::die "git diff failed"
+}
+
+#######################################
 # @description Reject the commit when its staged changes add a conflict marker
 # @noargs
 #######################################
@@ -67,29 +103,12 @@ function _main {
   # --text: a lockfile marked -diff, or a file with a NUL byte, still counts.
   # It costs about 0.3s on a changed 50 MB binary.
   local -a diff_opts=(--no-color --no-ext-diff --no-textconv -M --text)
-  # Candidates: staged files whose changes touch a line starting like an opener
-  # or a closer, with the source of a rename, so a pure move adds no line.
-  # ponytail: this prefilter assumes conflict-marker-size is 7 or more.
-  # A file, not a process substitution, so a failing git diff is not read as
-  # a commit with nothing to check.
-  local listing
-  dybatpho::create_temp listing ".list"
-  git diff --cached -z --name-status "${diff_opts[@]}" \
-    -G '^(<<<<<<<|>>>>>>>)' > "${listing}" || dybatpho::die "git diff failed"
+  # Candidates, with the source of a rename, so a pure move adds no line.
   local -a candidates=()
   local -A source_of=()
-  local field path from
-  while IFS= read -r -d '' field && IFS= read -r -d '' path; do
-    from=""
-    if [[ "${field}" == R* ]]; then
-      from="${path}"
-      # dyshellint disable=BSG098 reads the listing, the loop's own stdin
-      IFS= read -r -d '' path
-    fi
-    candidates+=("${path}")
-    source_of["${path}"]="${from}"
-  done < "${listing}"
+  _list_candidates candidates source_of
   ((${#candidates[@]})) || return 0
+  local path from
 
   # Attributes as staged, so the opt-out is the one being committed.
   local -A allowed=() size=()

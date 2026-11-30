@@ -389,3 +389,18 @@ make_conflicting_topic() {
   [ "${status}" -ne 0 ]
   [[ "${output}" == *"f.txt:4"* ]]
 }
+
+@test "an unusable TMPDIR does not get in the way" {
+  # Outside bats, as git runs it: dybatpho would otherwise use the bats dir.
+  printf 'plain\n' > a.txt
+  printf '<<<<<<< HEAD\n' > b.txt
+  git add a.txt
+  run env -u BATS_TEST_TMPDIR -u BATS_FILE_TMPDIR -u BATS_RUN_TMPDIR \
+    TMPDIR="${BATS_TEST_TMPDIR}/missing" bash "${HOOK}"
+  [ "${status}" -eq 0 ]
+  git add b.txt
+  run env -u BATS_TEST_TMPDIR -u BATS_FILE_TMPDIR -u BATS_RUN_TMPDIR \
+    TMPDIR="${BATS_TEST_TMPDIR}/missing" bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"b.txt:1"* ]]
+}
