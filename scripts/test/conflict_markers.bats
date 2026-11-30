@@ -524,3 +524,11 @@ make_conflicting_topic() {
   [ "${status}" -ne 0 ]
   [[ "${output}" == *":x.txt:1"* ]]
 }
+
+@test "a diff.orderFile that cannot be read does not block commits" {
+  git config diff.orderFile "${BATS_TEST_TMPDIR}/missing-order"
+  printf '<<<<<<<<<< not a marker\n' > a.txt
+  git add a.txt
+  run bash "${HOOK}"
+  [ "${status}" -eq 0 ]
+}
