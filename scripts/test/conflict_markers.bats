@@ -580,3 +580,15 @@ make_conflicting_topic() {
   [ "${status}" -ne 0 ]
   [[ "${output}" == *"c.txt:1"* ]]
 }
+
+@test "exported shell or library settings change nothing" {
+  printf 'notes.txt conflict-markers=ALLOWED\n' > .gitattributes
+  printf '<<<<<<< HEAD\n' > notes.txt
+  git add .gitattributes notes.txt
+  local setting
+  for setting in BASHOPTS=nocasematch DYBATPHO_MODULES=bogus; do
+    run env "${setting}" bash "${HOOK}"
+    [ "${status}" -ne 0 ]
+    [[ "${output}" == *"notes.txt:1"* ]]
+  done
+}

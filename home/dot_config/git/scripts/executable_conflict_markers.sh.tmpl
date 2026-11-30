@@ -14,9 +14,12 @@
 # dybatpho falls back to these unprefixed names, which a project's own env sets
 # for itself (LOG_LEVEL=WARNING aborts it); DYBATPHO_LOG_* still applies.
 unset LOG_LEVEL LOG_FORMAT LOG_FILE LOG_FILE_LEVEL LOG_FILE_MAX_BYTES LOG_FILE_MAX_BACKUPS LOG_REQUEST_ID
-# Pathspec modes clash with --literal-pathspecs, and POSIX mode stops dybatpho
-# from loading; unsetting POSIXLY_CORRECT also takes bash out of POSIX mode.
-unset GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS POSIXLY_CORRECT
+# Pathspec modes clash with --literal-pathspecs, POSIX mode and a module list
+# stop dybatpho from loading; unsetting POSIXLY_CORRECT also leaves POSIX mode.
+# An exported BASHOPTS or a BASH_ENV can turn on nocasematch, which would let
+# conflict-markers=ALLOWED opt a file out.
+unset GIT_GLOB_PATHSPECS GIT_ICASE_PATHSPECS POSIXLY_CORRECT DYBATPHO_MODULES
+shopt -u nocasematch
 dybatpho_init="{{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh"
 # Fail open: a moved, half checked out or broken library must not block every
 # commit. Try it in a throwaway subshell, where its own exit cannot reach us.
