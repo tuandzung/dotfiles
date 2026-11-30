@@ -532,3 +532,51 @@ make_conflicting_topic() {
   run bash "${HOOK}"
   [ "${status}" -eq 0 ]
 }
+
+@test "a revert at a rebase stop compares with what the revert brings back" {
+  printf 'base\n' > x.txt
+  printf '<<<<<<< fixture\n' > fixture.txt
+  git add x.txt fixture.txt
+  git commit -q --no-verify -m init
+  git rm -q fixture.txt
+  printf 'one\n' > x.txt
+  git commit -q --no-verify -am "drop the fixture"
+  local dropped
+  dropped="$(git rev-parse HEAD)"
+  printf 'two\n' > x.txt
+  git commit -q --no-verify -am "edit again"
+  git commit -q --no-verify --allow-empty -m "last"
+  GIT_SEQUENCE_EDITOR="sed -i '1s/^pick/edit/'" git rebase -q -i HEAD~1
+  run git revert --no-edit "${dropped}"
+  [ "${status}" -ne 0 ]
+  printf 'resolved\n' > x.txt
+  git add x.txt
+  run bash "${HOOK}"
+  [ "${status}" -eq 0 ]
+}
+
+@test "a REBASE_HEAD left behind with no rebase running changes nothing" {
+  git commit -q --no-verify --allow-empty -m init
+  git switch -q -c side
+  printf '<<<<<<< HEAD\n' > m.txt
+  git add m.txt
+  git commit -q --no-verify -m side
+  git rev-parse HEAD > .git/REBASE_HEAD
+  git switch -q main
+  printf '<<<<<<< HEAD\n' > m.txt
+  git add m.txt
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"m.txt:1"* ]]
+  # Its commit gone: still no blocking, and still checked.
+  printf '%040d\n' 0 | tr 0 d > .git/REBASE_HEAD
+  printf 'm.txt conflict-markers=allowed\n' > .gitattributes
+  git add .gitattributes
+  run bash "${HOOK}"
+  [ "${status}" -eq 0 ]
+  printf '>>>>>>> topic\n' > c.txt
+  git add c.txt
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"c.txt:1"* ]]
+}

@@ -138,9 +138,19 @@ function _main {
   # counts only when it is new to both sides. A revert brings back the parent
   # of the commit it reverts. Each file is compared under its name there.
   # ponytail: an octopus merge is compared with its first head only.
-  local other
-  other="$(git rev-parse -q --verify MERGE_HEAD || git rev-parse -q --verify CHERRY_PICK_HEAD \
-    || git rev-parse -q --verify REBASE_HEAD || git rev-parse -q --verify 'REVERT_HEAD^')" || other=""
+  # A revert or a cherry-pick run at a rebase stop wins over the rebase. Each
+  # must name a commit that still exists, and REBASE_HEAD counts only while a
+  # rebase runs: `git rebase --quit` leaves it behind.
+  # ponytail: `git revert -m 2` is compared with the first parent only.
+  local -a refs=(MERGE_HEAD CHERRY_PICK_HEAD 'REVERT_HEAD^')
+  if [[ -d "$(git rev-parse --git-path rebase-merge)" || -d "$(git rev-parse --git-path rebase-apply)" ]]; then
+    refs+=(REBASE_HEAD)
+  fi
+  local other="" ref
+  for ref in "${refs[@]}"; do
+    other="$(git rev-parse -q --verify "${ref}^{commit}")" && break
+    other=""
+  done
   # dyshellint disable=SC2034 _list_changes fills it; only their_name is read
   local -a renamed=()
   local -A their_name=()
