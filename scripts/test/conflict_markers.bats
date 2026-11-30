@@ -465,3 +465,16 @@ make_conflicting_topic() {
   run bash "${HOOK}"
   [ "${status}" -eq 0 ]
 }
+
+@test "conflict-marker-size=0 means the default of 7, as in git" {
+  printf 'zero.txt conflict-marker-size=0\n' > .gitattributes
+  printf 'a\n\n  indented\n' > zero.txt
+  git add .gitattributes zero.txt
+  run bash "${HOOK}"
+  [ "${status}" -eq 0 ]
+  printf '<<<<<<< HEAD\n' >> zero.txt
+  git add zero.txt
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"zero.txt:4"* ]]
+}
