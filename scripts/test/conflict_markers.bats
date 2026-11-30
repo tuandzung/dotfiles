@@ -592,3 +592,20 @@ make_conflicting_topic() {
     [[ "${output}" == *"notes.txt:1"* ]]
   done
 }
+
+@test "a rename source never carries over to the next file listed" {
+  printf 'fixtures/** conflict-markers=allowed\n' > .gitattributes
+  mkdir fixtures fixtures2
+  printf 'line %s\n' 1 2 3 4 5 6 7 8 > fixtures/a.txt
+  printf '<<<<<<< fixture\n' >> fixtures/a.txt
+  git add .gitattributes fixtures/a.txt
+  git commit -q --no-verify -m init
+  git mv fixtures/a.txt fixtures/b.txt
+  printf '>>>>>>> end\n' >> fixtures/b.txt
+  head -n 5 fixtures/b.txt > fixtures2/c.txt
+  printf '<<<<<<< fixture\n' >> fixtures2/c.txt
+  git add fixtures/b.txt fixtures2/c.txt
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"fixtures2/c.txt:6"* ]]
+}
