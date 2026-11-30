@@ -581,6 +581,21 @@ make_conflicting_topic() {
   [[ "${output}" == *"c.txt:1"* ]]
 }
 
+@test "an operation head naming a missing commit neither blocks nor skips the check" {
+  git commit -q --no-verify --allow-empty -m init
+  printf '%040d\n' 0 | tr 0 d > .git/MERGE_HEAD
+  printf 'm.txt conflict-markers=allowed\n' > .gitattributes
+  printf '<<<<<<< HEAD\n' > m.txt
+  git add .gitattributes m.txt
+  run bash "${HOOK}"
+  [ "${status}" -eq 0 ]
+  printf '>>>>>>> topic\n' > c.txt
+  git add c.txt
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"c.txt:1"* ]]
+}
+
 @test "exported shell or library settings change nothing" {
   printf 'notes.txt conflict-markers=ALLOWED\n' > .gitattributes
   printf '<<<<<<< HEAD\n' > notes.txt
