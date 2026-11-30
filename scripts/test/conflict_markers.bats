@@ -415,3 +415,53 @@ make_conflicting_topic() {
     [[ "${output}" == *"notes.txt:1"* ]]
   done
 }
+
+@test "finishing a merge where our side renamed the file checks only the resolution" {
+  printf 'base\n' > x.txt
+  printf 'one\n' > a.txt
+  git add x.txt a.txt
+  git commit -q --no-verify -m init
+  git switch -q -c topic
+  printf 'theirs\n' > x.txt
+  printf '>>>>>>> a fixture line\n' >> a.txt
+  git commit -q --no-verify -am topic
+  git switch -q main
+  git mv a.txt moved.txt
+  printf 'ours\n' > x.txt
+  git commit -q --no-verify -am main
+  run git merge topic
+  [ "${status}" -ne 0 ]
+  printf 'resolved\n' > x.txt
+  git add x.txt
+  run bash "${HOOK}"
+  [ "${status}" -eq 0 ]
+}
+
+@test "finishing a revert does not blame the lines it brings back" {
+  printf 'base\n' > x.txt
+  printf '<<<<<<< fixture\n' > fixture.txt
+  git add x.txt fixture.txt
+  git commit -q --no-verify -m init
+  git rm -q fixture.txt
+  printf 'one\n' > x.txt
+  git commit -q --no-verify -am "drop the fixture"
+  printf 'two\n' > x.txt
+  git commit -q --no-verify -am "edit again"
+  run git revert --no-edit HEAD~1
+  [ "${status}" -ne 0 ]
+  printf 'resolved\n' > x.txt
+  git add x.txt
+  run bash "${HOOK}"
+  [ "${status}" -eq 0 ]
+}
+
+@test "committing at a rebase stop checks only the resolution" {
+  make_conflicting_topic
+  git switch -q topic
+  run git rebase main
+  [ "${status}" -ne 0 ]
+  printf 'resolved\n' > x.txt
+  git add x.txt
+  run bash "${HOOK}"
+  [ "${status}" -eq 0 ]
+}

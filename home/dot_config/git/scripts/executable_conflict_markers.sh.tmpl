@@ -63,16 +63,17 @@ function _marker_lines {
 }
 
 #######################################
-# @description List the staged files whose changes touch a line starting like
-# an opener or a closer, read with the caller's `diff_opts`.
-# ponytail: this prefilter assumes conflict-marker-size is 7 or more.
+# @description List the staged changes `git diff --cached` selects with the
+# caller's `diff_opts` and the extra arguments given.
 # @arg $1 string Name of the array that receives the paths
 # @arg $2 string Name of the associative array that receives each path's
 #   rename source, empty when it was not renamed
+# @arg $@ string More `git diff` arguments, such as a filter or a commit
 #######################################
-function _list_candidates {
+function _list_changes {
   local __list_paths __list_sources
   dybatpho::expect_args __list_paths __list_sources -- "$@"
+  shift 2
   local -n __paths="${__list_paths}" __sources="${__list_sources}"
   # The listing ends with a record only a successful git diff writes, so a
   # failure is not read as a commit with nothing to check. No temp file: an
@@ -93,7 +94,7 @@ function _list_candidates {
     fi
     __paths+=("${path}")
     __sources["${path}"]="${from}"
-  done < <(git diff --cached -z --name-status "${diff_opts[@]}" -G '^(<<<<<<<|>>>>>>>)' \
+  done < <(git diff --cached -z --name-status "${diff_opts[@]}" "$@" \
     && printf -- '--end--\0')
   [[ -n "${complete}" ]] || dybatpho::die "git diff failed"
 }
@@ -106,10 +107,12 @@ function _main {
   # --text: a lockfile marked -diff, or a file with a NUL byte, still counts.
   # It costs about 0.3s on a changed 50 MB binary.
   local -a diff_opts=(--no-color --no-ext-diff --no-textconv -M --text)
-  # Candidates, with the source of a rename, so a pure move adds no line.
+  # Candidates: files whose changes touch a line starting like an opener or a
+  # closer, with the source of a rename, so a pure move adds no line.
+  # ponytail: this prefilter assumes conflict-marker-size is 7 or more.
   local -a candidates=()
   local -A source_of=()
-  _list_candidates candidates source_of
+  _list_changes candidates source_of -G '^(<<<<<<<|>>>>>>>)'
   ((${#candidates[@]})) || return 0
   local path from
 
@@ -125,11 +128,18 @@ function _main {
   done < <(printf '%s\0' "${candidates[@]+"${candidates[@]}"}" \
     | git check-attr --cached -z --stdin conflict-markers conflict-marker-size)
 
-  # Finishing a merge or a cherry-pick: a line the other side brought is not
-  # this commit's doing, so a marker counts only when it is new to both sides.
+  # Finishing a merge, a cherry-pick or a revert, or committing at a rebase
+  # stop: a line the other side brought is not this commit's doing, so a marker
+  # counts only when it is new to both sides. A revert brings back the parent
+  # of the commit it reverts. Each file is compared under its name there.
   # ponytail: an octopus merge is compared with its first head only.
   local other
-  other="$(git rev-parse -q --verify MERGE_HEAD || git rev-parse -q --verify CHERRY_PICK_HEAD)" || other=""
+  other="$(git rev-parse -q --verify MERGE_HEAD || git rev-parse -q --verify CHERRY_PICK_HEAD \
+    || git rev-parse -q --verify REBASE_HEAD || git rev-parse -q --verify 'REVERT_HEAD^')" || other=""
+  # dyshellint disable=SC2034 _list_changes fills it; only their_name is read
+  local -a renamed=()
+  local -A their_name=()
+  [[ -z "${other}" ]] || _list_changes renamed their_name --diff-filter=R "${other}"
 
   local lines theirs line found=""
   for path in "${candidates[@]+"${candidates[@]}"}"; do
@@ -139,8 +149,9 @@ function _main {
       -- ${from:+"${from}"} "${path}" | _marker_lines "${size["${path}"]:-7}")"
     if [[ -n "${other}" && -n "${lines}" ]]; then
       # Staged line numbers are the same in both diffs.
+      from="${their_name["${path}"]:-}"
       theirs="$(git --literal-pathspecs diff --cached -U0 "${diff_opts[@]}" "${other}" \
-        -- "${path}" | _marker_lines "${size["${path}"]:-7}")"
+        -- ${from:+"${from}"} "${path}" | _marker_lines "${size["${path}"]:-7}")"
       lines="$(grep -Fx -f <(printf '%s\n' "${theirs}") <<< "${lines}")" || lines=""
     fi
     while IFS= read -r line; do
