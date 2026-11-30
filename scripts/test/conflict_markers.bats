@@ -404,3 +404,14 @@ make_conflicting_topic() {
   [ "${status}" -ne 0 ]
   [[ "${output}" == *"b.txt:1"* ]]
 }
+
+@test "pathspec and POSIX settings in the environment change nothing" {
+  printf '<<<<<<< HEAD\n' > notes.txt
+  git add notes.txt
+  local setting
+  for setting in GIT_GLOB_PATHSPECS=1 GIT_ICASE_PATHSPECS=1 POSIXLY_CORRECT=1; do
+    run env "${setting}" bash "${HOOK}"
+    [ "${status}" -ne 0 ]
+    [[ "${output}" == *"notes.txt:1"* ]]
+  done
+}
