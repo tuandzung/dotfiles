@@ -478,3 +478,49 @@ make_conflicting_topic() {
   [ "${status}" -ne 0 ]
   [[ "${output}" == *"zero.txt:4"* ]]
 }
+
+@test "colour, an external diff and a textconv driver cannot hide a marker" {
+  git config color.diff always
+  git config diff.external false
+  git config diff.hide.textconv rev
+  printf 'notes.txt diff=hide\n' > .gitattributes
+  printf 'one\n<<<<<<< HEAD\ntwo\n||||||| base\n=======\n>>>>>>> topic\n' > notes.txt
+  git add .gitattributes notes.txt
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"notes.txt:2"* && "${output}" == *"notes.txt:4"* ]]
+}
+
+@test "a renamed fixture that drops a marker passes, and the next file is still read" {
+  printf 'line %s\n' 1 2 3 4 5 6 7 8 9 10 > fx.txt
+  printf '<<<<<<< a\n=======\n>>>>>>> b\n' >> fx.txt
+  git add fx.txt
+  git commit -q --no-verify -m init
+  git mv fx.txt a.txt
+  sed -i '/^>>>>>>> b$/d' a.txt
+  printf '<<<<<<< HEAD\n' > z.txt
+  git add a.txt z.txt
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"z.txt:1"* ]]
+  [[ "${output}" != *"a.txt"* ]]
+}
+
+@test "a merge left unresolved in an oddly named, resized file is caught" {
+  printf '* conflict-marker-size=9\n' > .gitattributes
+  printf 'base\n' > ':x.txt'
+  git add .gitattributes ':(literal):x.txt'
+  git commit -q --no-verify -m init
+  git switch -q -c topic
+  printf 'theirs\n' > ':x.txt'
+  git commit -q --no-verify -am topic
+  git switch -q main
+  printf 'ours\n' > ':x.txt'
+  git commit -q --no-verify -am main
+  run git merge topic
+  [ "${status}" -ne 0 ]
+  git add ':(literal):x.txt'
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *":x.txt:1"* ]]
+}
