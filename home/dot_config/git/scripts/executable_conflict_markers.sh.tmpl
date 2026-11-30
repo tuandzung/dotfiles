@@ -118,7 +118,9 @@ function _main {
   ((${#candidates[@]})) || return 0
   local path from
 
-  # Attributes as staged, so the opt-out is the one being committed.
+  # Attributes as staged, so a .gitattributes opt-out counts only once it is
+  # committed with the change. git still adds .git/info/attributes and
+  # core.attributesFile, which stay local to the machine.
   local -A allowed=() size=()
   local attr value
   while IFS= read -r -d '' path && IFS= read -r -d '' attr && IFS= read -r -d '' value; do
