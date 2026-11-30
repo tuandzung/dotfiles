@@ -152,7 +152,6 @@ function _main {
   local other="" ref
   for ref in "${refs[@]}"; do
     other="$(git rev-parse -q --verify "${ref}^{commit}")" && break
-    other=""
   done
   # dyshellint disable=SC2034 _list_changes fills it; only their_name is read
   local -a renamed=()
