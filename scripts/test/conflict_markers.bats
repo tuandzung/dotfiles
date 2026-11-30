@@ -342,3 +342,50 @@ make_conflicting_topic() {
   [ "${status}" -ne 0 ]
   [[ "${output}" == *":x.txt:1"* ]]
 }
+
+@test "context lines in the diff, from config or GIT_DIFF_OPTS, keep line numbers right" {
+  printf 'l1\nl2\nl3\nl4\nl5\n' > f.txt
+  git add f.txt
+  git commit -q --no-verify -m init
+  printf 'L1\nl2\nl3\n<<<<<<< HEAD\nl5\n' > f.txt
+  git add f.txt
+  git config diff.interHunkContext 5
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"f.txt:4"* ]]
+  git config --unset diff.interHunkContext
+  GIT_DIFF_OPTS=-u2 run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"f.txt:4"* ]]
+}
+
+@test "a merge left unresolved is caught even when hunks carry context" {
+  printf 'l%s\n' 1 2 3 4 5 6 7 8 9 10 > f.txt
+  git add f.txt
+  git commit -q --no-verify -m init
+  git switch -q -c topic
+  sed -i -e 's/^l1$/T1/' -e 's/^l6$/T6/' f.txt
+  git commit -q --no-verify -am topic
+  git switch -q main
+  sed -i 's/^l6$/O6/' f.txt
+  git commit -q --no-verify -am main
+  git config diff.interHunkContext 4
+  run git merge topic
+  [ "${status}" -ne 0 ]
+  git add f.txt
+  run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"f.txt:6"* ]]
+}
+
+@test "a blank context line printed empty still counts" {
+  printf 'l1\n\nl3\nl4\n' > f.txt
+  git add f.txt
+  git commit -q --no-verify -m init
+  printf 'L1\n\nl3\n<<<<<<< HEAD\n' > f.txt
+  git add f.txt
+  git config diff.suppressBlankEmpty true
+  GIT_DIFF_OPTS=-u2 run bash "${HOOK}"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"f.txt:4"* ]]
+}

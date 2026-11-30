@@ -45,7 +45,10 @@ function _marker_lines {
     # "@@ -a,b +c,d @@": the added lines start at line c of the staged file.
     /^@@ / { split($3, start, ","); n = substr(start[1], 2) + 0; next }
     # Removed lines and "\ No newline at end of file" do not move the count.
-    !/^\+/ { next }
+    /^-/ || /^\\/ { next }
+    # Context lines do: diff.interHunkContext or GIT_DIFF_OPTS can add them,
+    # and diff.suppressBlankEmpty prints a blank one as an empty line.
+    !/^\+/ { n++; next }
     {
       line = substr($0, 2)
       if (line ~ ("^" lt end) || line ~ ("^" gt end)) { opened = 1; hits[++count] = n }
