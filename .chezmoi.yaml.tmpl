@@ -65,6 +65,8 @@ data:
   windowManager: {{ $windowManager }}
   {{- end }}
   {{- $companies := list "TCV" }}
+  companies:
+    {{ toYaml $companies | indent 4 | trim }}
   {{- $decryptEnterprise := promptMultichoiceOnce . "decryptEnterprise" "Which company's secrets do you want to decrypt" $companies list }}
   {{- if $decryptEnterprise }}
   decryptEnterprise:
