@@ -337,6 +337,9 @@ function dycrypt::encrypt_file {
   local plain cipher previous=""
   dycrypt::resolve_paths plain cipher "${identity}" "${filename}" "${folder}" "${attributes}"
   [[ "${folder}" == "data" ]] || dycrypt::managed_source previous "${plain}"
+  # Already encrypted under another name: update that source rather than add
+  # a second one next to it.
+  [[ "${previous}" != *"${DYCRYPT_AGE_EXT}" ]] || cipher="${previous}"
   # Chained by hand: callers run this where bash suspends `set -e`.
   dycrypt::adopt_link "${plain}" "${previous}" \
     && dycrypt::encrypt "${identity}" "${plain}" "${cipher}" "${force}" "${remove}" \

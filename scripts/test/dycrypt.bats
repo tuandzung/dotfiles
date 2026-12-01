@@ -191,6 +191,21 @@ EOF
   [ "$(cat "${SRC}/other")" = "other" ]
 }
 
+@test "encrypt_file updates an encrypted source of another name instead of adding one" {
+  _key personal
+  local folder="${HOME}/.config/app"
+  mkdir -p "${folder}" "${SRC}/dot_config/app"
+  printf 'new' > "${folder}/db.sqlite"
+  printf 'old' > "${SRC}/dot_config/app/encrypted_db.sqlite.age"
+  _manage "${folder}" "${SRC}/dot_config/app"
+  _manage "${folder}/db.sqlite" "${SRC}/dot_config/app/encrypted_db.sqlite.age"
+
+  dycrypt::encrypt_file personal "db.sqlite" "${folder}" "create" false false
+
+  [ ! -e "${SRC}/dot_config/app/create_encrypted_db.sqlite.age" ]
+  [ "$(age -d -i "${HOME}/.config/chezmoi/personal" "${SRC}/dot_config/app/encrypted_db.sqlite.age")" = "new" ]
+}
+
 @test "encrypt_file in dry run writes and removes nothing" {
   _key personal
   local folder="${HOME}/.config/app"
