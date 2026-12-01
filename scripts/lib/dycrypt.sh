@@ -267,6 +267,20 @@ function dycrypt::encrypt {
 }
 
 #######################################
+# @description Check whether a chezmoi source file is an encrypted one
+# @arg $1 string Source path
+# @exitcode 1 A plain source, even one whose name ends in `.age`
+# @note chezmoi reads `encrypted_` after an optional `create_` or `modify_`,
+#   and strips `.age` only from such a file; a plain `token.age` stays plain.
+#######################################
+function dycrypt::is_encrypted_source {
+  local source name
+  dybatpho::expect_args source -- "$@"
+  name="$(dybatpho::path_basename "${source}")"
+  [[ "${name}" =~ ^((create|modify)_)?encrypted_ && "${name}" == *"${DYCRYPT_AGE_EXT}" ]]
+}
+
+#######################################
 # @description Remove the plaintext source a ciphertext now replaces
 # @arg $1 string Source path chezmoi kept for the target before encryption, may be empty
 # @arg $2 string Ciphertext path now holding the target
@@ -283,16 +297,19 @@ function dycrypt::retire_source {
   # An empty root would make every absolute path count as inside it.
   dycrypt::check_prerequisites
 
-  # Normalized without following links: a source that is itself a link would
-  # otherwise resolve to, and remove, whatever file it points at.
-  local root
   previous="$(realpath -m -s -- "${previous}")" || return 1
   cipher="$(realpath -m -s -- "${cipher}")" || return 1
-  root="$(realpath -m -s -- "${DYCRYPT_DOTFILES_DIR}")" || return 1
-  if [[ "${previous}" == "${cipher}" || "${previous}" == *"${DYCRYPT_AGE_EXT}" ]]; then
+  if [[ "${previous}" == "${cipher}" ]] || dycrypt::is_encrypted_source "${previous}"; then
     return 0
   fi
-  if [[ "${previous}" != "${root}"/* || -L "${previous}" ]] || ! dybatpho::is file "${previous}"; then
+  # The folder is resolved for real, so a linked folder cannot lead outside the
+  # repository; the file itself is not, and a link there is refused, so the
+  # file it points at is never the one removed.
+  local root folder
+  root="$(realpath -e -- "${DYCRYPT_DOTFILES_DIR}")" || return 1
+  folder="$(realpath -e -- "$(dybatpho::path_dirname "${previous}")")" || folder=""
+  if [[ -z "${folder}" || "${folder}/" != "${root}"/* || -L "${previous}" ]] \
+    || ! dybatpho::is file "${previous}"; then
     dybatpho::error "Not removing ${previous}: not a plain file inside ${root}, remove it by hand"
     return 1
   fi
@@ -339,7 +356,9 @@ function dycrypt::encrypt_file {
   [[ "${folder}" == "data" ]] || dycrypt::managed_source previous "${plain}"
   # Already encrypted under another name: update that source rather than add
   # a second one next to it.
-  [[ "${previous}" != *"${DYCRYPT_AGE_EXT}" ]] || cipher="${previous}"
+  if [[ -n "${previous}" ]] && dycrypt::is_encrypted_source "${previous}"; then
+    cipher="${previous}"
+  fi
   # Chained by hand: callers run this where bash suspends `set -e`.
   dycrypt::adopt_link "${plain}" "${previous}" \
     && dycrypt::encrypt "${identity}" "${plain}" "${cipher}" "${force}" "${remove}" \

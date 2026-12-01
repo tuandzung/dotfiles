@@ -182,6 +182,30 @@ EOF
   [ ! -e "${SRC}/dot_config/app/.create_encrypted_db.sqlite.age.tmp" ]
 }
 
+@test "retire_source refuses a source under a linked folder leading outside" {
+  mkdir -p "${BATS_TEST_TMPDIR}/outside"
+  printf 'keep' > "${BATS_TEST_TMPDIR}/outside/create_db.sqlite"
+  ln -s "${BATS_TEST_TMPDIR}/outside" "${SRC}/linked"
+  run dycrypt::retire_source "${SRC}/linked/create_db.sqlite" "${SRC}/linked/create_encrypted_db.sqlite.age"
+  [ "${status}" -eq 1 ]
+  [ "$(cat "${BATS_TEST_TMPDIR}/outside/create_db.sqlite")" = "keep" ]
+}
+
+@test "a plain source named .age is replaced by a real encrypted one" {
+  _key personal
+  local folder="${HOME}/.config/app"
+  mkdir -p "${folder}" "${SRC}/dot_config/app"
+  printf 'tok' > "${folder}/token.age"
+  printf 'tok' > "${SRC}/dot_config/app/token.age"
+  _manage "${folder}" "${SRC}/dot_config/app"
+  _manage "${folder}/token.age" "${SRC}/dot_config/app/token.age"
+
+  dycrypt::encrypt_file personal "token.age" "${folder}" "" false false
+
+  [ ! -e "${SRC}/dot_config/app/token.age" ]
+  [ "$(age -d -i "${HOME}/.config/chezmoi/personal" "${SRC}/dot_config/app/encrypted_token.age.age")" = "tok" ]
+}
+
 @test "retire_source refuses a source that is a link, and what it points at survives" {
   printf 'other' > "${SRC}/other"
   ln -s "${SRC}/other" "${SRC}/create_db.sqlite"
