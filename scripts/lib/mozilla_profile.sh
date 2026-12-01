@@ -243,10 +243,17 @@ function mozilla_profile::store_tree {
     return 0
   fi
 
-  local -a files=()
   # Null separated so that a space in a profile path cannot split one name in
-  # two. A folder `find` cannot fully read still hands over what it did read.
-  mapfile -d '' -t files < <(command find "${root}" -type f "$@" -print0 | sort -z || true)
+  # two. A folder `find` cannot fully read still hands over what it did read,
+  # and counts as a failure so the run does not end in success.
+  local list
+  local -a files=()
+  dybatpho::create_temp list ".list"
+  if ! command find "${root}" -type f "$@" -print0 > "${list}"; then
+    dybatpho::warn "Cannot read every folder under ${root}"
+    MOZILLA_FAILED_STORES=$((MOZILLA_FAILED_STORES + 1))
+  fi
+  mapfile -d '' -t files < "${list}"
 
   local file
   for file in ${files[@]+"${files[@]}"}; do
@@ -272,10 +279,15 @@ function mozilla_profile::run {
   ((${#MOZILLA_PROFILES[@]})) || dybatpho::die "MOZILLA_PROFILES is empty"
 
   # Copying a profile out from under a running application reads half written
-  # databases, so this is where the tool stops.
-  if pgrep -f "${MOZILLA_PROCESS}" > /dev/null; then
-    dybatpho::die "${MOZILLA_APP_NAME} is running, close it before a backup"
-  fi
+  # databases, so this is where the tool stops. pgrep answers 1 for "none";
+  # anything else but 0 is an error, which must not pass for "not running".
+  local __mozilla_profile_pgrep=0
+  pgrep -f "${MOZILLA_PROCESS}" > /dev/null || __mozilla_profile_pgrep=$?
+  case "${__mozilla_profile_pgrep}" in
+    0) dybatpho::die "${MOZILLA_APP_NAME} is running, close it before a backup" ;;
+    1) ;;
+    *) dybatpho::die "Cannot tell whether ${MOZILLA_APP_NAME} is running (pgrep exit ${__mozilla_profile_pgrep})" ;;
+  esac
   dybatpho::header "Update ${MOZILLA_APP_NAME} settings"
   mozilla_profile::for_each_profile "${__mozilla_profile_update}"
   ((MOZILLA_FAILED_STORES == 0)) \

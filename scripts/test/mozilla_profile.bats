@@ -33,7 +33,8 @@ exit "${CHEZMOI_RC:-0}"
 EOF
   cat > "${BATS_TEST_TMPDIR}/bin/pgrep" << 'EOF'
 #!/usr/bin/env bash
-exit "${PGREP_RC:-1}"
+[[ -f "${STUB_LOG%/*}/pgrep.rc" ]] && exit "$(< "${STUB_LOG%/*}/pgrep.rc")"
+exit 1
 EOF
   chmod +x "${BATS_TEST_TMPDIR}/bin/chezmoi" "${BATS_TEST_TMPDIR}/bin/pgrep"
   PATH="${BATS_TEST_TMPDIR}/bin:${PATH}"
@@ -118,11 +119,29 @@ dycrypt::encrypt_file() {
 @test "run stops while the application is running" {
   # dyshellint disable=SC2329 called through mozilla_profile::run
   _update() { echo "updated $1" >> "${STUB_LOG}"; }
-  export PGREP_RC=0
+  echo 0 > "${BATS_TEST_TMPDIR}/pgrep.rc"
   run mozilla_profile::run _update
   [ "${status}" -ne 0 ]
   [[ "${output}" == *"zen is running"* ]]
   [ ! -s "${STUB_LOG}" ]
+}
+
+@test "run stops when pgrep itself fails" {
+  echo 2 > "${BATS_TEST_TMPDIR}/pgrep.rc"
+  run mozilla_profile::run true
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"Cannot tell whether zen is running"* ]]
+}
+
+@test "store_tree counts a folder find cannot read" {
+  local root="${MOZILLA_PROFILE_ROOT}/work/storage/default"
+  mkdir -p "${root}/moz-extension+++a/locked" "${root}/moz-extension+++b"
+  : > "${root}/moz-extension+++b/data.sqlite"
+  chmod 000 "${root}/moz-extension+++a/locked"
+  mozilla_profile::store_tree work "${root}" -path "*/moz-extension+++*"
+  chmod 700 "${root}/moz-extension+++a/locked"
+  [ "${MOZILLA_FAILED_STORES}" -eq 1 ]
+  grep -q "encrypt enterprise_TCV data.sqlite" "${STUB_LOG}"
 }
 
 @test "run refuses an empty process name, which would match everything" {
