@@ -110,9 +110,9 @@ scripts/test.sh --all          # every bats file, once before a merge
   `git -C scripts/lib/dybatpho submodule update --init --recursive`.
 - `--secrets` checks each decrypted `secrets/data/<identity>/<area>.yaml`
   against `schemas/secrets/<area>.schema.yaml` with `ys`, skipping a file
-  that is not decrypted. An agent runs it only inside the sandbox, where
-  `secrets/` cannot be read and every case skips: never turn the sandbox off
-  for it. Only the user's own run checks the real files.
+  that is not decrypted. The sandbox does not block it: an agent's run reads
+  the decrypted files too. No value reaches the log, since the test sends
+  `ys` output to `/dev/null`; keep it that way.
 
 Say which checks ran.
 
