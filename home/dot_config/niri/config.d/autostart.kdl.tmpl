@@ -53,21 +53,21 @@ spawn-at-startup "fcitx5" "-d" "--replace"
 spawn-at-startup "kitty"
 
 // Browser
+{{- /* The default profile: the company's one on OFFICE when it is laid down */}}
+{{- $browserProfile := (includeTemplate "mozilla/profiles.json" (dict "data" . "kind" "browser") | fromJson).defaultName }}
+{{- $mailProfile := (includeTemplate "mozilla/profiles.json" (dict "data" . "kind" "mail") | fromJson).defaultName }}
+{{- $launch := has .place (list "HOME" "OFFICE") }}
 {{- if eq .browser "FIREFOX" }}
-{{- if eq .place "HOME" }}
-spawn-at-startup "firefox" "-P" "Personal"
-{{- else if eq .place "OFFICE" }}
-spawn-at-startup "firefox" "-P" "Work"
+{{- if $launch }}
+spawn-at-startup "firefox" "-P" "{{ $browserProfile }}"
 {{- end }}
 {{- else if eq .browser "ZEN" }}
 {{-   $browser := "zen-browser" }}
 {{-   if eq .osid "linux-ubuntu" "linux-linuxmint" }}
 {{-     $browser = "zen" }}
 {{-   end }}
-{{-   if eq .place "HOME" }}
-spawn-at-startup "{{ $browser }}" "-P" "Personal"
-{{-   else if eq .place "OFFICE" }}
-spawn-at-startup "{{ $browser }}" "-P" "Work"
+{{-   if $launch }}
+spawn-at-startup "{{ $browser }}" "-P" "{{ $browserProfile }}"
 {{-   end }}
 {{- end }}
 
@@ -78,10 +78,8 @@ spawn-at-startup "{{ $browser }}" "-P" "Work"
 {{- else if eq .osid "linux-ubuntu" "linux-linuxmint" }}
 {{-   $emailClient = "/opt/betterbird/betterbird" }}
 {{- end }}
-{{- if eq .place "HOME" }}
-spawn-at-startup "{{ $emailClient }}" "-P" "Personal"
-{{- else if eq .place "OFFICE" }}
-spawn-at-startup "{{ $emailClient }}" "-P" "Work"
+{{- if $launch }}
+spawn-at-startup "{{ $emailClient }}" "-P" "{{ $mailProfile }}"
 {{- end }}
 
 {{- if eq .osid "linux-gentoo" "linux-arch" }}
