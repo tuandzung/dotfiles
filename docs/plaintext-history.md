@@ -67,9 +67,24 @@ the mirror is not a bare clone or a branch is not backed up yet.
 
 ### 2. Apply the new setup
 
-- [ ] `chezmoi init` — regenerates the config without the old `diff` hook.
-      Until then `chezmoi diff` fails: the old hook sources the deleted
-      `scripts/logger.sh`.
+The work profiles are now named `enterprise_<company>` (`enterprise_TCV`), and
+a machine lays them down only when it selects that company for browser or mail
+profiles.
+
+- [ ] In every other Dotfiles checkout, after pulling:
+      `git submodule sync && git submodule update --init` so the profile
+      submodules check out at their new paths, then remove the leftover
+      `profiles/work` folders once `git status` shows nothing in them.
+- [ ] Close zen and betterbird, then move the live profiles to their new names:
+      `mv ~/.config/zen/profiles/work ~/.config/zen/profiles/enterprise_TCV` and
+      `mv ~/.config/thunderbird/profiles/work ~/.config/thunderbird/profiles/enterprise_TCV`
+      (and `~/.config/firefox/profiles/work` on a firefox machine). Skip this
+      and chezmoi lays down a fresh `enterprise_TCV`, leaving the live `work`
+      profile orphaned.
+- [ ] `chezmoi init` — regenerates the config without the old `diff` hook and
+      asks the two new questions; answer `TCV` to both on a machine that
+      should hold the TCV profiles. Until then `chezmoi diff` fails: the old
+      hook sources the deleted `scripts/logger.sh`.
 - [ ] Delete `~/.config/update_browser_profiles.sh`; chezmoi does not remove it.
 - [ ] `chezmoi diff --exclude encrypted,templates` and `chezmoi status`, then `chezmoi apply`.
 - [ ] `command -v backup_firefox backup_thunderbird chezmoi-dycrypt` finds all three.
@@ -84,8 +99,8 @@ per profile, on every run.
 - [ ] `backup_firefox --dry-run --profile personal` and read what it would do.
 - [ ] `backup_firefox` for real (all profiles), or one `--profile` at a time.
 - [ ] `chezmoi status` reports no "inconsistent state".
-- [ ] In each profile submodule (`home/dot_config/zen/profiles/{personal,work}`,
-      `home/dot_config/thunderbird/profiles/{personal,work}`):
+- [ ] In each profile submodule (`home/dot_config/zen/profiles/{personal,enterprise_TCV}`,
+      `home/dot_config/thunderbird/profiles/{personal,enterprise_TCV}`):
   - [ ] `git status`: plaintext `create_*.sqlite` and extension storage
         files deleted, `create_encrypted_*.age` files added.
   - [ ] Commit and push inside the submodule.
@@ -94,7 +109,7 @@ per profile, on every run.
 ### 4. Decide about the firefox profiles
 
 `FirefoxPersonal.git` also holds the firefox profiles: personal on the default
-branch, work on `work`. This machine uses zen, so they are never backed up
+branch, `enterprise_TCV` on the branch still called `work`. This machine uses zen, so they are never backed up
 here, and step 5 stops on them.
 
 - [ ] Either back them up with `backup_firefox` on a machine whose
@@ -105,7 +120,8 @@ here, and step 5 stops on them.
 ### 5. Rewrite history, per repository
 
 Once for `FirefoxPersonal.git` (branches `zen-personal`, `zen-work`, and the
-firefox ones), once for `Thunderbird.git` (default branch and `work`).
+firefox ones), once for `Thunderbird.git` (default branch and `work`). The
+branches kept their names when the profiles became `enterprise_TCV`.
 
 - [ ] Every profile of the repository is backed up and pushed (steps 3–4).
 - [ ] `git-filter-repo` is installed.
@@ -129,9 +145,6 @@ firefox ones), once for `Thunderbird.git` (default branch and `work`).
 
 ### 7. Leftovers, when convenient
 
-- [ ] Machines without the TCV key: the work profiles now hold
-      `enterprise_TCV`-encrypted files, and are not in `.chezmoiignore.tmpl`
-      for such machines, so `chezmoi apply` fails there until they are.
 - [ ] The fish completion of `chezmoi-dycrypt`
       (`home/dot_config/fish/functions/__caran_dycrypt_complete.fish`) still
       offers `enterprise-<x>` identities; the keys are named `enterprise_<x>`.
