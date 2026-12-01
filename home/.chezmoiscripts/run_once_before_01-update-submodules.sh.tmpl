@@ -1,5 +1,8 @@
 #!{{ .bash }}
-. {{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh
+# @file 01-update-submodules.sh
+# @brief Check out the submodules this machine uses
+# @description Runs again whenever `.gitmodules` changes, through its hash below.
+. "{{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh" --modules git || exit 1
 dybatpho::register_common_handlers
 
 dybatpho::header "Update submodules"
