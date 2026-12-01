@@ -128,6 +128,16 @@ Library/Application Support/zen
 Library/Application Support/rbw-*
 .config/rbw-*
 {{- end }}
+{{- /* Enterprise browser and mail profiles this machine did not select */}}
+{{- range .companies }}
+{{-   if not (has . (get $ "browserEnterpriseProfiles" | default list)) }}
+.config/zen/profiles/enterprise_{{ . }}
+.config/firefox/profiles/enterprise_{{ . }}
+{{-   end }}
+{{-   if not (has . (get $ "mailEnterpriseProfiles" | default list)) }}
+.config/thunderbird/profiles/enterprise_{{ . }}
+{{-   end }}
+{{- end }}
 {{- range .companies }}
 {{-   if not (has . $.decryptEnterprise) }}
 .ssh/keys/enterprise_{{ . }}_*

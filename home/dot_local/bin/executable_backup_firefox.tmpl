@@ -15,10 +15,7 @@
 {{-   $toolbarPrefs = "00-toolbar.js" }}
 {{-   $extensionPrefs = "01-extensions.js" }}
 {{- end }}
-{{- $workIdentity := "personal" }}
-{{- if .company }}
-{{-   $workIdentity = printf "enterprise_%s" .company }}
-{{- end }}
+{{- $profiles := (includeTemplate "mozilla/profiles.json" (dict "data" . "kind" "browser") | fromJson).profiles }}
 DYCRYPT_DOTFILES_DIR="{{ .chezmoi.sourceDir }}/.."
 # shellcheck source={{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh
 . "${DYCRYPT_DOTFILES_DIR}/scripts/lib/dybatpho/init.sh" --modules cli array || exit 1
@@ -34,8 +31,7 @@ MOZILLA_APP_NAME="{{ $appName }}"
 MOZILLA_PROCESS="{{ $process }}"
 MOZILLA_PROFILE_ROOT="${HOME}/.config/{{ $appName }}/profiles"
 MOZILLA_TEMPLATE_ROOT="{{ .chezmoi.sourceDir }}/.chezmoitemplates/{{ $appName }}/prefs"
-MOZILLA_PROFILES=(personal work)
-MOZILLA_IDENTITIES=([personal]="personal" [work]="{{ $workIdentity }}")
+MOZILLA_PROFILES=({{ range $i, $p := $profiles }}{{ if $i }} {{ end }}{{ $p | quote }}{{ end }})
 
 #######################################
 # @description Update the dotfiles from the live data of one profile

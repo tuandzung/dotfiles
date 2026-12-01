@@ -15,18 +15,18 @@
   type: file
   url: 'https://tridactyl.cmcaine.co.uk/betas/tridactyl-latest.xpi'
   refreshPeriod: 168h
-{{ splitList (printf "%s/" .chezmoi.homeDir) .chezmoi.sourceDir | last }}/dot_config/zen/profiles/work/extensions/tridactyl.vim.betas@cmcaine.co.uk.xpi:
-  type: file
-  url: 'https://tridactyl.cmcaine.co.uk/betas/tridactyl-latest.xpi'
-  refreshPeriod: 168h
 {{ splitList (printf "%s/" .chezmoi.homeDir) .chezmoi.sourceDir | last }}/dot_config/firefox/profiles/personal/extensions/tridactyl.vim.betas@cmcaine.co.uk.xpi:
   type: file
   url: 'https://tridactyl.cmcaine.co.uk/betas/tridactyl-latest.xpi'
   refreshPeriod: 168h
-{{ splitList (printf "%s/" .chezmoi.homeDir) .chezmoi.sourceDir | last }}/dot_config/firefox/profiles/work/extensions/tridactyl.vim.betas@cmcaine.co.uk.xpi:
+{{- range $company := (get . "browserEnterpriseProfiles" | default list) }}
+{{-   range list "zen" "firefox" }}
+{{ splitList (printf "%s/" $.chezmoi.homeDir) $.chezmoi.sourceDir | last }}/dot_config/{{ . }}/profiles/enterprise_{{ $company }}/extensions/tridactyl.vim.betas@cmcaine.co.uk.xpi:
   type: file
   url: 'https://tridactyl.cmcaine.co.uk/betas/tridactyl-latest.xpi'
   refreshPeriod: 168h
+{{-   end }}
+{{- end }}
 {{ if ne .place "OFFICE" }}
 {{ splitList (printf "%s/" .chezmoi.homeDir) .chezmoi.sourceDir | last }}/dot_config/zen/profiles/personal/extensions/FirefoxColor@mozilla.com.xpi:
   type: file
@@ -51,8 +51,10 @@
   type: file
   url: 'https://github.com/catppuccin/thunderbird/raw/refs/heads/main/themes/macchiato/macchiato-sapphire.xpi'
   refreshPeriod: 168h
-{{ splitList (printf "%s/" .chezmoi.homeDir) .chezmoi.sourceDir | last }}/dot_config/thunderbird/profiles/work/extensions/{2ab1b709-ba03-4361-abf9-c50b964ff75d}.xpi:
+{{- range $company := (get . "mailEnterpriseProfiles" | default list) }}
+{{ splitList (printf "%s/" $.chezmoi.homeDir) $.chezmoi.sourceDir | last }}/dot_config/thunderbird/profiles/enterprise_{{ $company }}/extensions/{2ab1b709-ba03-4361-abf9-c50b964ff75d}.xpi:
   type: file
   url: 'https://github.com/catppuccin/thunderbird/raw/refs/heads/main/themes/macchiato/macchiato-sapphire.xpi'
   refreshPeriod: 168h
+{{- end }}
 {{- end }}

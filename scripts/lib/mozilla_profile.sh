@@ -16,7 +16,6 @@
 # @env MOZILLA_PROFILE_ROOT string Folder holding the live profiles
 # @env MOZILLA_TEMPLATE_ROOT string Folder holding the `prefs` chezmoi templates
 # @env MOZILLA_PROFILES array Profiles this installation knows about
-# @env MOZILLA_IDENTITIES array Associative, the age identity encrypting each profile
 # @env PROFILE string Profile the user selected, empty for all of them
 
 # Empty until the entry point sets them; `mozilla_profile::run` refuses to
@@ -27,7 +26,6 @@ MOZILLA_PROFILE_ROOT="${MOZILLA_PROFILE_ROOT:-}"
 MOZILLA_TEMPLATE_ROOT="${MOZILLA_TEMPLATE_ROOT:-}"
 PROFILE="${PROFILE:-}"
 declare -ga MOZILLA_PROFILES
-declare -gA MOZILLA_IDENTITIES
 
 # @env MOZILLA_FAILED_STORES number Paths that could not be stored
 MOZILLA_FAILED_STORES=0
@@ -194,9 +192,9 @@ function mozilla_profile::add_tree {
 }
 
 #######################################
-# @description Encrypt files of a folder into the dotfiles with the identity
-#   of the profile
-# @arg $1 string Profile
+# @description Encrypt files of a folder into the dotfiles with the age
+#   identity named like the profile (`personal`, `enterprise_<company>`)
+# @arg $1 string Profile, also the name of its age identity
 # @arg $2 string Folder holding the files
 # @arg $@ string Names of the files, relative to that folder, taken literally
 # @note Each file runs in its own subshell, because `dybatpho::die` ends the
@@ -211,10 +209,7 @@ function mozilla_profile::store {
   shift 2
   (($#)) || return 0
 
-  local identity="${MOZILLA_IDENTITIES[${profile}]:-}"
-  [[ -n "${identity}" ]] || dybatpho::die "No age identity is set for profile ${profile}"
-
-  local name
+  local identity="${profile}" name
   for name in "$@"; do
     if ! dybatpho::is file "$(dybatpho::path_join "${folder}" "${name}")"; then
       dybatpho::debug "No file ${name} in ${folder}, nothing to encrypt"

@@ -19,9 +19,8 @@ setup() {
   MOZILLA_PROCESS="/opt/zen/zen"
   MOZILLA_PROFILE_ROOT="${BATS_TEST_TMPDIR}/profiles"
   MOZILLA_TEMPLATE_ROOT="${BATS_TEST_TMPDIR}/prefs"
-  MOZILLA_PROFILES=(personal work)
-  MOZILLA_IDENTITIES=([personal]=personal [work]=enterprise_TCV)
-  mkdir -p "${MOZILLA_PROFILE_ROOT}/personal" "${MOZILLA_PROFILE_ROOT}/work" "${MOZILLA_TEMPLATE_ROOT}"
+  MOZILLA_PROFILES=(personal enterprise_TCV)
+  mkdir -p "${MOZILLA_PROFILE_ROOT}/personal" "${MOZILLA_PROFILE_ROOT}/enterprise_TCV" "${MOZILLA_TEMPLATE_ROOT}"
 
   export STUB_LOG="${BATS_TEST_TMPDIR}/calls.log"
   : > "${STUB_LOG}"
@@ -49,7 +48,7 @@ dycrypt::encrypt_file() {
 @test "validate_profile accepts every profile, or none, and rejects another" {
   run mozilla_profile::validate_profile ""
   [ "${status}" -eq 0 ]
-  run mozilla_profile::validate_profile "work"
+  run mozilla_profile::validate_profile "enterprise_TCV"
   [ "${status}" -eq 0 ]
   run mozilla_profile::validate_profile "public"
   [ "${status}" -eq 1 ]
@@ -69,7 +68,7 @@ dycrypt::encrypt_file() {
 }
 
 @test "add expands globs, skips missing files and adds with --create" {
-  local dir="${MOZILLA_PROFILE_ROOT}/work"
+  local dir="${MOZILLA_PROFILE_ROOT}/enterprise_TCV"
   : > "${dir}/extensions.json"
   : > "${dir}/extension-preferences.json"
   mozilla_profile::add "${dir}" "extension*.json" "missing.json"
@@ -77,23 +76,23 @@ dycrypt::encrypt_file() {
 }
 
 @test "add_tree adds a folder without --create" {
-  local dir="${MOZILLA_PROFILE_ROOT}/work"
+  local dir="${MOZILLA_PROFILE_ROOT}/enterprise_TCV"
   mkdir -p "${dir}/extensions"
   mozilla_profile::add_tree "${dir}" "extensions"
   [ "$(cat "${STUB_LOG}")" = "chezmoi add ${dir}/extensions" ]
 }
 
 @test "a failed chezmoi add is counted" {
-  local dir="${MOZILLA_PROFILE_ROOT}/work"
+  local dir="${MOZILLA_PROFILE_ROOT}/enterprise_TCV"
   : > "${dir}/addons.json"
   CHEZMOI_RC=1 mozilla_profile::add "${dir}" "addons.json"
   [ "${MOZILLA_FAILED_STORES}" -eq 1 ]
 }
 
 @test "store encrypts with the identity of the profile and skips missing files" {
-  local dir="${MOZILLA_PROFILE_ROOT}/work"
+  local dir="${MOZILLA_PROFILE_ROOT}/enterprise_TCV"
   : > "${dir}/places.sqlite"
-  mozilla_profile::store work "${dir}" "places.sqlite" "cookies.sqlite"
+  mozilla_profile::store enterprise_TCV "${dir}" "places.sqlite" "cookies.sqlite"
   [ "$(cat "${STUB_LOG}")" = "encrypt enterprise_TCV places.sqlite ${dir} create" ]
   [ "${MOZILLA_FAILED_STORES}" -eq 0 ]
 }
@@ -108,11 +107,11 @@ dycrypt::encrypt_file() {
 }
 
 @test "store_tree encrypts only the files the predicates select" {
-  local root="${MOZILLA_PROFILE_ROOT}/work/storage/default"
+  local root="${MOZILLA_PROFILE_ROOT}/enterprise_TCV/storage/default"
   mkdir -p "${root}/moz-extension+++a/idb" "${root}/https+++example.com"
   : > "${root}/moz-extension+++a/idb/data.sqlite"
   : > "${root}/https+++example.com/cache"
-  mozilla_profile::store_tree work "${root}" -path "*/moz-extension+++*"
+  mozilla_profile::store_tree enterprise_TCV "${root}" -path "*/moz-extension+++*"
   [ "$(cat "${STUB_LOG}")" = "encrypt enterprise_TCV data.sqlite ${root}/moz-extension+++a/idb create" ]
 }
 
@@ -134,11 +133,11 @@ dycrypt::encrypt_file() {
 }
 
 @test "store_tree counts a folder find cannot read" {
-  local root="${MOZILLA_PROFILE_ROOT}/work/storage/default"
+  local root="${MOZILLA_PROFILE_ROOT}/enterprise_TCV/storage/default"
   mkdir -p "${root}/moz-extension+++a/locked" "${root}/moz-extension+++b"
   : > "${root}/moz-extension+++b/data.sqlite"
   chmod 000 "${root}/moz-extension+++a/locked"
-  mozilla_profile::store_tree work "${root}" -path "*/moz-extension+++*"
+  mozilla_profile::store_tree enterprise_TCV "${root}" -path "*/moz-extension+++*"
   chmod 700 "${root}/moz-extension+++a/locked"
   [ "${MOZILLA_FAILED_STORES}" -eq 1 ]
   grep -q "encrypt enterprise_TCV data.sqlite" "${STUB_LOG}"
@@ -154,9 +153,9 @@ dycrypt::encrypt_file() {
 @test "run updates only the selected profile" {
   # dyshellint disable=SC2329 called through mozilla_profile::run
   _update() { echo "updated $1" >> "${STUB_LOG}"; }
-  PROFILE="work"
+  PROFILE="enterprise_TCV"
   mozilla_profile::run _update
-  [ "$(cat "${STUB_LOG}")" = "updated work" ]
+  [ "$(cat "${STUB_LOG}")" = "updated enterprise_TCV" ]
 }
 
 @test "run fails when a path could not be stored" {

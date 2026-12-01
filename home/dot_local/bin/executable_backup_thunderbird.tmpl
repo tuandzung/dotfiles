@@ -5,10 +5,7 @@
 # the profiles, reading `prefs.js`, handing files to chezmoi and encrypting the
 # private ones is shared with `backup_firefox` in
 # `scripts/lib/mozilla_profile.sh` and `scripts/lib/dycrypt.sh`.
-{{- $workIdentity := "personal" }}
-{{- if .company }}
-{{-   $workIdentity = printf "enterprise_%s" .company }}
-{{- end }}
+{{- $profiles := (includeTemplate "mozilla/profiles.json" (dict "data" . "kind" "mail") | fromJson).profiles }}
 DYCRYPT_DOTFILES_DIR="{{ .chezmoi.sourceDir }}/.."
 # shellcheck source={{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh
 . "${DYCRYPT_DOTFILES_DIR}/scripts/lib/dybatpho/init.sh" --modules cli array || exit 1
@@ -24,8 +21,7 @@ MOZILLA_APP_NAME="betterbird"
 MOZILLA_PROCESS="/opt/betterbird/betterbird-bin"
 MOZILLA_PROFILE_ROOT="${HOME}/.config/thunderbird/profiles"
 MOZILLA_TEMPLATE_ROOT="{{ .chezmoi.sourceDir }}/.chezmoitemplates/thunderbird/prefs"
-MOZILLA_PROFILES=(personal work)
-MOZILLA_IDENTITIES=([personal]="personal" [work]="{{ $workIdentity }}")
+MOZILLA_PROFILES=({{ range $i, $p := $profiles }}{{ if $i }} {{ end }}{{ $p | quote }}{{ end }})
 
 #######################################
 # @description Update the dotfiles from the live data of one profile

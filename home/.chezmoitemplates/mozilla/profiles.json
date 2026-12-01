@@ -1,0 +1,17 @@
+{{- /* Profiles laid down for .kind ("browser" or "mail") on this machine:
+       personal, then enterprise_<company> for each company selected in
+       <kind>EnterpriseProfiles. The default is the enterprise profile of the
+       machine's company on an OFFICE machine, when that one is laid down.
+       Called with (dict "data" . "kind" "browser"); prints JSON. */ -}}
+{{- $profiles := list "personal" }}
+{{- range (get .data (printf "%sEnterpriseProfiles" .kind) | default list) }}
+{{-   $profiles = append $profiles (printf "enterprise_%s" .) }}
+{{- end }}
+{{- $default := "personal" }}
+{{- $company := printf "enterprise_%s" (get .data "company" | default "") }}
+{{- if and (eq (get .data "place") "OFFICE") (has $company $profiles) }}
+{{-   $default = $company }}
+{{- end }}
+{{- /* defaultName is what profiles.ini calls it, the name `-P` expects */}}
+{{- $defaultName := ternary "Personal" $default (eq $default "personal") }}
+{{- dict "profiles" $profiles "default" $default "defaultName" $defaultName | toJson -}}

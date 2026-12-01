@@ -84,18 +84,17 @@ $browser = "firefox"
 {{- else if eq .browser "ZEN" }}
 $browser = "zen-browser"
 {{- end }}
-{{- if eq .place "HOME" }}
-exec-once = $browser -P Personal
-{{- else if eq .place "OFFICE" }}
-exec-once = $browser -P Work
+{{- /* The default profile: the company's one on OFFICE when it is laid down */}}
+{{- $browserProfiles := includeTemplate "mozilla/profiles.json" (dict "data" . "kind" "browser") | fromJson }}
+{{- $mailProfiles := includeTemplate "mozilla/profiles.json" (dict "data" . "kind" "mail") | fromJson }}
+{{- if has .place (list "HOME" "OFFICE") }}
+exec-once = $browser -P {{ $browserProfiles.defaultName }}
 {{- end }}
 
 $emailClient = betterbird{{ if eq .chezmoi.osRelease.id "gentoo" }}-bin{{ end }}
 # Email client
-{{- if eq .place "HOME" }}
-exec-once = $emailClient -P Personal
-{{- else if eq .place "OFFICE" }}
-exec-once = $emailClient -P Work
+{{- if has .place (list "HOME" "OFFICE") }}
+exec-once = $emailClient -P {{ $mailProfiles.defaultName }}
 {{- end }}
 
 # Chat
