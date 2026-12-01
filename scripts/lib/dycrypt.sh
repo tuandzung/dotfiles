@@ -193,6 +193,16 @@ function dycrypt::is_up_to_date {
 }
 
 #######################################
+# @description Check for a dry run the way `dybatpho::dry_run` does, so a
+#   check skipped in a dry run is never skipped while the commands run for real
+# @noargs
+# @exitcode 1 Commands run for real
+#######################################
+function dycrypt::is_dry_run {
+  dybatpho::is true "${DYBATPHO_DRY_RUN:-${DRY_RUN:-false}}"
+}
+
+#######################################
 # @description Create the parent folder of a path, unless this is a dry run
 # @arg $1 string Path whose parent folder is needed
 #######################################
@@ -200,7 +210,7 @@ function dycrypt::ensure_parent {
   local path parent
   dybatpho::expect_args path -- "$@"
   parent="$(dybatpho::path_dirname "${path}")"
-  if dybatpho::is true "${DRY_RUN:-false}"; then
+  if dycrypt::is_dry_run; then
     dybatpho::debug "Would create folder ${parent}"
   else
     dybatpho::ensure_dir "${parent}" > /dev/null || dybatpho::die "Cannot create folder ${parent}"
@@ -232,15 +242,21 @@ function dycrypt::encrypt {
   else
     dybatpho::info "Encrypt ${plain} to ${cipher}"
     dycrypt::ensure_parent "${cipher}"
-    # Written beside and moved over, so a failure never truncates a good ciphertext.
-    if ! dybatpho::dry_run -- age -e -a -i "${key}" -o "${cipher}.tmp" "${plain}"; then
-      rm -f -- "${cipher}.tmp"
+    # Written beside, checked, then moved over, so a failure never replaces a
+    # good ciphertext. The leading dot keeps a leftover out of chezmoi's sight.
+    local temp
+    temp="$(dybatpho::path_dirname "${cipher}")/.$(dybatpho::path_basename "${cipher}").tmp"
+    if ! dybatpho::dry_run -- age -e -a -i "${key}" -o "${temp}" "${plain}"; then
+      rm -f -- "${temp}"
       dybatpho::die "age cannot encrypt ${plain}"
     fi
-    dybatpho::dry_run -- mv -f -- "${cipher}.tmp" "${cipher}" \
-      || dybatpho::die "Cannot move the ciphertext into ${cipher}"
-    if ! dybatpho::is true "${DRY_RUN:-false}" && ! dycrypt::is_up_to_date "${plain}" "${cipher}" "${key}"; then
-      dybatpho::die "${cipher} does not decrypt back to ${plain}"
+    if ! dycrypt::is_dry_run && ! dycrypt::is_up_to_date "${plain}" "${temp}" "${key}"; then
+      rm -f -- "${temp}"
+      dybatpho::die "The new ciphertext of ${plain} does not decrypt back to it"
+    fi
+    if ! dybatpho::dry_run -- mv -f -- "${temp}" "${cipher}"; then
+      rm -f -- "${temp}"
+      dybatpho::die "Cannot move the ciphertext into ${cipher}"
     fi
   fi
 
@@ -267,15 +283,17 @@ function dycrypt::retire_source {
   # An empty root would make every absolute path count as inside it.
   dycrypt::check_prerequisites
 
+  # Normalized without following links: a source that is itself a link would
+  # otherwise resolve to, and remove, whatever file it points at.
   local root
-  previous="$(realpath -m -- "${previous}")"
-  cipher="$(realpath -m -- "${cipher}")"
-  root="$(realpath -m -- "${DYCRYPT_DOTFILES_DIR}")"
+  previous="$(realpath -m -s -- "${previous}")" || return 1
+  cipher="$(realpath -m -s -- "${cipher}")" || return 1
+  root="$(realpath -m -s -- "${DYCRYPT_DOTFILES_DIR}")" || return 1
   if [[ "${previous}" == "${cipher}" || "${previous}" == *"${DYCRYPT_AGE_EXT}" ]]; then
     return 0
   fi
-  if [[ "${previous}" != "${root}"/* ]] || ! dybatpho::is file "${previous}"; then
-    dybatpho::error "Not removing ${previous}: not a file inside ${root}, remove it by hand"
+  if [[ "${previous}" != "${root}"/* || -L "${previous}" ]] || ! dybatpho::is file "${previous}"; then
+    dybatpho::error "Not removing ${previous}: not a plain file inside ${root}, remove it by hand"
     return 1
   fi
   dybatpho::info "Remove plaintext source ${previous}, now encrypted in ${cipher}"

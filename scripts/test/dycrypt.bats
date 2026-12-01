@@ -148,7 +148,47 @@ EOF
   [ -f "${SRC}/dot_config/app/create_db.sqlite" ]
   [ -f "${folder}/db.sqlite" ]
   [ ! -e "${SRC}/dot_config/app/create_encrypted_db.sqlite.age" ]
-  [ ! -e "${SRC}/dot_config/app/create_encrypted_db.sqlite.age.tmp" ]
+  [ ! -e "${SRC}/dot_config/app/.create_encrypted_db.sqlite.age.tmp" ]
+}
+
+@test "a ciphertext that does not decrypt back keeps every file, whatever DRY_RUN says" {
+  _key personal
+  # Exits 0 but writes garbage, and `dybatpho::dry_run` runs it for real:
+  # DYBATPHO_DRY_RUN wins over DRY_RUN, so the check must not trust DRY_RUN.
+  cat > "${BATS_TEST_TMPDIR}/bin/age" << 'EOF'
+#!/usr/bin/env bash
+[[ "$1" == "-e" ]] || exit 1
+printf 'garbage' > "$6"
+EOF
+  chmod +x "${BATS_TEST_TMPDIR}/bin/age"
+  local folder="${HOME}/.config/app"
+  mkdir -p "${folder}" "${SRC}/dot_config/app"
+  printf 'x' > "${folder}/db.sqlite"
+  printf 'x' > "${SRC}/dot_config/app/create_db.sqlite"
+  printf 'old' > "${SRC}/dot_config/app/create_encrypted_db.sqlite.age"
+  _manage "${folder}" "${SRC}/dot_config/app"
+  _manage "${folder}/db.sqlite" "${SRC}/dot_config/app/create_db.sqlite"
+
+  local failed=0
+  if ! (DYBATPHO_DRY_RUN=false DRY_RUN=true dycrypt::encrypt_file personal "db.sqlite" "${folder}" \
+    "create" false true); then
+    failed=1
+  fi
+
+  [ "${failed}" -eq 1 ]
+  [ -f "${folder}/db.sqlite" ]
+  [ -f "${SRC}/dot_config/app/create_db.sqlite" ]
+  [ "$(cat "${SRC}/dot_config/app/create_encrypted_db.sqlite.age")" = "old" ]
+  [ ! -e "${SRC}/dot_config/app/.create_encrypted_db.sqlite.age.tmp" ]
+}
+
+@test "retire_source refuses a source that is a link, and what it points at survives" {
+  printf 'other' > "${SRC}/other"
+  ln -s "${SRC}/other" "${SRC}/create_db.sqlite"
+  run dycrypt::retire_source "${SRC}/create_db.sqlite" "${SRC}/create_encrypted_db.sqlite.age"
+  [ "${status}" -eq 1 ]
+  [ -L "${SRC}/create_db.sqlite" ]
+  [ "$(cat "${SRC}/other")" = "other" ]
 }
 
 @test "encrypt_file in dry run writes and removes nothing" {
