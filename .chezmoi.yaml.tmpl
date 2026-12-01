@@ -74,6 +74,20 @@ data:
   {{- else }}
   decryptEnterprise: []
   {{- end }}
+  {{- /* Enterprise browser and mail profiles to lay down, as enterprise_<company>;
+         a company whose key this machine lacks is dropped, its files could not decrypt. */}}
+  {{- $browserEnterpriseProfiles := list }}
+  {{- $mailEnterpriseProfiles := list }}
+  {{- if and (not $isHeadless) $decryptEnterprise }}
+  {{-   range promptMultichoiceOnce . "browserEnterpriseProfiles" "Which company's browser profiles do you want to decrypt" $decryptEnterprise list }}
+  {{-     if has . $decryptEnterprise }}{{ $browserEnterpriseProfiles = append $browserEnterpriseProfiles . }}{{ end }}
+  {{-   end }}
+  {{-   range promptMultichoiceOnce . "mailEnterpriseProfiles" "Which company's mail profiles do you want to decrypt" $decryptEnterprise list }}
+  {{-     if has . $decryptEnterprise }}{{ $mailEnterpriseProfiles = append $mailEnterpriseProfiles . }}{{ end }}
+  {{-   end }}
+  {{- end }}
+  browserEnterpriseProfiles: {{ $browserEnterpriseProfiles | toJson }}
+  mailEnterpriseProfiles: {{ $mailEnterpriseProfiles | toJson }}
   {{- if eq $.place "OFFICE" }}
   company: {{ promptChoiceOnce . "company" "Which company does this machine belong to ?" $companies (first $companies) | quote }}
   {{- else }}
