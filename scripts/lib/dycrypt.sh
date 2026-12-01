@@ -62,7 +62,8 @@ function dycrypt::identity_key {
   dybatpho::is file "${__dycrypt_ik_path}" \
     || dybatpho::die "No age identity for '${__dycrypt_ik_identity}', expected a key at ${__dycrypt_ik_path}"
   # Reports a key readable by anyone else before it is used, not after.
-  dybatpho::secret_check_permission "${__dycrypt_ik_path}"
+  dybatpho::secret_check_permission "${__dycrypt_ik_path}" \
+    || dybatpho::die "The age identity ${__dycrypt_ik_path} is open to others"
   printf -v "${__dycrypt_ik_var}" '%s' "${__dycrypt_ik_path}"
 }
 
@@ -145,6 +146,10 @@ function dycrypt::resolve_paths {
 
   __dycrypt_rp_filename="$(dybatpho::trim "${__dycrypt_rp_filename}")"
   [[ -n "${__dycrypt_rp_filename}" ]] || dybatpho::die "File name must not be empty"
+  # A file name stays inside its folder: the data store is one folder per identity.
+  if [[ "${__dycrypt_rp_filename}" == /* || "/${__dycrypt_rp_filename}/" == */../* ]]; then
+    dybatpho::die "File name ${__dycrypt_rp_filename} must stay inside its folder"
+  fi
 
   local __dycrypt_rp_plain __dycrypt_rp_cipher
   if [[ "${__dycrypt_rp_folder}" == "data" ]]; then
@@ -198,7 +203,7 @@ function dycrypt::ensure_parent {
   if dybatpho::is true "${DRY_RUN:-false}"; then
     dybatpho::debug "Would create folder ${parent}"
   else
-    dybatpho::ensure_dir "${parent}" > /dev/null
+    dybatpho::ensure_dir "${parent}" > /dev/null || dybatpho::die "Cannot create folder ${parent}"
   fi
 }
 
@@ -209,6 +214,9 @@ function dycrypt::ensure_parent {
 # @arg $3 string Ciphertext path
 # @arg $4 string Re-encrypt even when the ciphertext is up to date
 # @arg $5 string Remove the plaintext once it is encrypted
+# @note Callers run this inside `if ! ( ... )`, where bash suspends `set -e`,
+#   so every step that can fail ends in `dybatpho::die` on its own. Nothing is
+#   removed until the ciphertext is proven to decrypt back to the plaintext.
 #######################################
 function dycrypt::encrypt {
   local identity plain cipher force remove
@@ -224,12 +232,21 @@ function dycrypt::encrypt {
   else
     dybatpho::info "Encrypt ${plain} to ${cipher}"
     dycrypt::ensure_parent "${cipher}"
-    dybatpho::dry_run -- age -e -a -i "${key}" -o "${cipher}" "${plain}"
+    # Written beside and moved over, so a failure never truncates a good ciphertext.
+    if ! dybatpho::dry_run -- age -e -a -i "${key}" -o "${cipher}.tmp" "${plain}"; then
+      rm -f -- "${cipher}.tmp"
+      dybatpho::die "age cannot encrypt ${plain}"
+    fi
+    dybatpho::dry_run -- mv -f -- "${cipher}.tmp" "${cipher}" \
+      || dybatpho::die "Cannot move the ciphertext into ${cipher}"
+    if ! dybatpho::is true "${DRY_RUN:-false}" && ! dycrypt::is_up_to_date "${plain}" "${cipher}" "${key}"; then
+      dybatpho::die "${cipher} does not decrypt back to ${plain}"
+    fi
   fi
 
   if dybatpho::is true "${remove}"; then
     dybatpho::info "Remove input file ${plain}"
-    dybatpho::dry_run -- rm -f -- "${plain}"
+    dybatpho::dry_run -- rm -f -- "${plain}" || dybatpho::die "Cannot remove ${plain}"
   fi
 }
 
@@ -241,6 +258,7 @@ function dycrypt::encrypt {
 #   plaintext source left next to its ciphertext breaks every chezmoi command.
 #   Only a plain file inside this repository is removed; git history still
 #   holds it until the owner of that history rewrites it.
+# @exitcode 1 The source cannot be removed, so chezmoi is left with two sources
 #######################################
 function dycrypt::retire_source {
   local previous cipher
@@ -250,18 +268,36 @@ function dycrypt::retire_source {
   dycrypt::check_prerequisites
 
   local root
-  previous="$(dybatpho::path_normalize "${previous}")"
-  cipher="$(dybatpho::path_normalize "${cipher}")"
-  root="$(dybatpho::path_normalize "${DYCRYPT_DOTFILES_DIR}")"
+  previous="$(realpath -m -- "${previous}")"
+  cipher="$(realpath -m -- "${cipher}")"
+  root="$(realpath -m -- "${DYCRYPT_DOTFILES_DIR}")"
   if [[ "${previous}" == "${cipher}" || "${previous}" == *"${DYCRYPT_AGE_EXT}" ]]; then
     return 0
   fi
   if [[ "${previous}" != "${root}"/* ]] || ! dybatpho::is file "${previous}"; then
-    dybatpho::warn "Not removing ${previous}: not a file inside ${root}"
-    return 0
+    dybatpho::error "Not removing ${previous}: not a file inside ${root}, remove it by hand"
+    return 1
   fi
   dybatpho::info "Remove plaintext source ${previous}, now encrypted in ${cipher}"
   dybatpho::dry_run -- rm -f -- "${previous}"
+}
+
+#######################################
+# @description Turn a live file that links to its plaintext source into a copy
+# @arg $1 string Plaintext path
+# @arg $2 string Source path chezmoi kept for it, may be empty
+# @note In `mode: symlink` a plain source is applied as a link to itself;
+#   retiring that source would leave the live file dangling until the next
+#   `chezmoi apply`, and an encrypted source is applied as a copy anyway.
+#######################################
+function dycrypt::adopt_link {
+  local plain previous
+  dybatpho::expect_args plain previous -- "$@"
+  [[ -n "${previous}" && -L "${plain}" ]] || return 0
+  [[ "$(realpath -m -- "${plain}")" == "$(realpath -m -- "${previous}")" ]] || return 0
+  dybatpho::info "Replace the link ${plain} with a copy of ${previous}"
+  dybatpho::dry_run -- cp --remove-destination -- "${previous}" "${plain}" \
+    || dybatpho::die "Cannot replace the link ${plain} with a copy"
 }
 
 #######################################
@@ -283,8 +319,10 @@ function dycrypt::encrypt_file {
   local plain cipher previous=""
   dycrypt::resolve_paths plain cipher "${identity}" "${filename}" "${folder}" "${attributes}"
   [[ "${folder}" == "data" ]] || dycrypt::managed_source previous "${plain}"
-  dycrypt::encrypt "${identity}" "${plain}" "${cipher}" "${force}" "${remove}"
-  dycrypt::retire_source "${previous}" "${cipher}"
+  # Chained by hand: callers run this where bash suspends `set -e`.
+  dycrypt::adopt_link "${plain}" "${previous}" \
+    && dycrypt::encrypt "${identity}" "${plain}" "${cipher}" "${force}" "${remove}" \
+    && dycrypt::retire_source "${previous}" "${cipher}"
 }
 
 #######################################

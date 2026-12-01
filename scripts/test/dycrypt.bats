@@ -121,6 +121,36 @@ _key() {
   [ "$(age -d -i "${HOME}/.config/chezmoi/personal" "${cipher}")" = "bookmarks" ]
 }
 
+@test "a failed age keeps the plaintext source and fails, even under if !" {
+  _key personal
+  local real_age
+  real_age="$(command -v age)"
+  cat > "${BATS_TEST_TMPDIR}/bin/age" << EOF
+#!/usr/bin/env bash
+[[ "\$1" == "-e" ]] && exit 1
+exec "${real_age}" "\$@"
+EOF
+  chmod +x "${BATS_TEST_TMPDIR}/bin/age"
+  local folder="${HOME}/.config/app"
+  mkdir -p "${folder}" "${SRC}/dot_config/app"
+  printf 'x' > "${folder}/db.sqlite"
+  printf 'x' > "${SRC}/dot_config/app/create_db.sqlite"
+  _manage "${folder}" "${SRC}/dot_config/app"
+  _manage "${folder}/db.sqlite" "${SRC}/dot_config/app/create_db.sqlite"
+
+  # The callers run each file this way, where bash suspends `set -e`.
+  local failed=0
+  if ! (dycrypt::encrypt_file personal "db.sqlite" "${folder}" "create" false true); then
+    failed=1
+  fi
+
+  [ "${failed}" -eq 1 ]
+  [ -f "${SRC}/dot_config/app/create_db.sqlite" ]
+  [ -f "${folder}/db.sqlite" ]
+  [ ! -e "${SRC}/dot_config/app/create_encrypted_db.sqlite.age" ]
+  [ ! -e "${SRC}/dot_config/app/create_encrypted_db.sqlite.age.tmp" ]
+}
+
 @test "encrypt_file in dry run writes and removes nothing" {
   _key personal
   local folder="${HOME}/.config/app"
@@ -136,12 +166,35 @@ _key() {
   [ -f "${SRC}/dot_config/app/create_db.sqlite" ]
 }
 
-@test "retire_source keeps a file outside the repository" {
+@test "retire_source keeps a file outside the repository and fails" {
   local outside="${BATS_TEST_TMPDIR}/outside"
   : > "${outside}"
   run dycrypt::retire_source "${outside}" "${SRC}/x.age"
-  [ "${status}" -eq 0 ]
+  [ "${status}" -eq 1 ]
   [ -f "${outside}" ]
+}
+
+@test "encrypt_file turns a live link to the retired source into a copy" {
+  _key personal
+  local folder="${HOME}/.config/app"
+  mkdir -p "${folder}" "${SRC}/dot_config/app"
+  printf 'conf' > "${SRC}/dot_config/app/settings"
+  ln -s "${SRC}/dot_config/app/settings" "${folder}/settings"
+  _manage "${folder}" "${SRC}/dot_config/app"
+  _manage "${folder}/settings" "${SRC}/dot_config/app/settings"
+
+  dycrypt::encrypt_file personal "settings" "${folder}" "" false false
+
+  [ ! -L "${folder}/settings" ]
+  [ "$(cat "${folder}/settings")" = "conf" ]
+  [ ! -e "${SRC}/dot_config/app/settings" ]
+  [ -f "${SRC}/dot_config/app/encrypted_settings.age" ]
+}
+
+@test "a file name cannot leave its folder" {
+  run dycrypt::resolve_paths plain cipher personal "../other/jira.yaml" data ""
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"must stay inside its folder"* ]]
 }
 
 @test "retire_source keeps an encrypted source and the ciphertext itself" {
