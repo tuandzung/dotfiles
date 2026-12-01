@@ -11,7 +11,7 @@
 	path = home/.chezmoitemplates/firefox/chrome/lepton
 	url = git@github.com:black7375/Firefox-UI-Fix.git
 [submodule "firefox-work"]
-	path = home/dot_config/firefox/profiles/work
+	path = home/dot_config/firefox/profiles/enterprise_TCV
 	url = git@github.com:tuandzung/FirefoxPersonal.git
 	branch = work
 [submodule "wallpapers"]
@@ -22,7 +22,7 @@
 	url = git@github.com:tuandzung/FirefoxPersonal.git
   branch = zen-personal
 [submodule "zen-work"]
-	path = home/dot_config/zen/profiles/work
+	path = home/dot_config/zen/profiles/enterprise_TCV
 	url = git@github.com:tuandzung/FirefoxPersonal.git
   branch = zen-work
 [submodule "fx-autoconfig"]
@@ -32,7 +32,7 @@
 	path = home/dot_config/thunderbird/profiles/personal
 	url = git@github.com:tuandzung/Thunderbird.git
 [submodule "thunderbird-work"]
-	path = home/dot_config/thunderbird/profiles/work
+	path = home/dot_config/thunderbird/profiles/enterprise_TCV
 	url = git@github.com:tuandzung/Thunderbird.git
   branch = work
 [submodule "mpv"]
