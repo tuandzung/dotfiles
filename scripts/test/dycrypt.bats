@@ -1,0 +1,165 @@
+#!/usr/bin/env bats
+# @file dycrypt.bats
+# @brief Tests for scripts/lib/dycrypt.sh
+# @description Every key here is a throwaway one made by `age-keygen` under a
+# temporary `HOME`, and `chezmoi` is a stub answering `source-path` from a map,
+# so no test reads a real identity or the real source state.
+
+setup() {
+  local scripts
+  scripts="$(realpath "${BATS_TEST_DIRNAME}/..")"
+  # shellcheck source-path=SCRIPTDIR
+  # shellcheck source=../lib/dybatpho/init.sh
+  . "${scripts}/lib/dybatpho/init.sh"
+  # shellcheck source-path=SCRIPTDIR
+  # shellcheck source=../lib/chezmoi_attrs.sh
+  . "${scripts}/lib/chezmoi_attrs.sh"
+  # shellcheck source-path=SCRIPTDIR
+  # shellcheck source=../lib/dycrypt.sh
+  . "${scripts}/lib/dycrypt.sh"
+
+  export HOME="${BATS_TEST_TMPDIR}/home"
+  DYCRYPT_DOTFILES_DIR="${BATS_TEST_TMPDIR}/dotfiles"
+  SRC="${DYCRYPT_DOTFILES_DIR}/home"
+  mkdir -p "${HOME}/.config/chezmoi" "${SRC}"
+
+  export STUB_MAP="${BATS_TEST_TMPDIR}/chezmoi.map"
+  printf '%s\t%s\n' "${HOME}" "${SRC}" > "${STUB_MAP}"
+  mkdir -p "${BATS_TEST_TMPDIR}/bin"
+  cat > "${BATS_TEST_TMPDIR}/bin/chezmoi" << 'EOF'
+#!/usr/bin/env bash
+[[ "$1" == "source-path" ]] || exit 2
+while IFS=$'\t' read -r target source; do
+  if [[ "${target}" == "$2" ]]; then
+    printf '%s\n' "${source}"
+    exit 0
+  fi
+done < "${STUB_MAP}"
+echo "chezmoi: $2: not managed" >&2
+exit 1
+EOF
+  chmod +x "${BATS_TEST_TMPDIR}/bin/chezmoi"
+  PATH="${BATS_TEST_TMPDIR}/bin:${PATH}"
+}
+
+# Map a target to the source the stub reports for it.
+_manage() {
+  printf '%s\t%s\n' "$1" "$2" >> "${STUB_MAP}"
+}
+
+# Make a throwaway key for an identity, named as `.chezmoi.yaml.tmpl` names them.
+_key() {
+  age-keygen -o "${HOME}/.config/chezmoi/$1" 2> /dev/null
+  chmod 600 "${HOME}/.config/chezmoi/$1"
+}
+
+@test "validate_identity accepts an enterprise identity and rejects a path" {
+  run dycrypt::validate_identity "enterprise_TCV"
+  [ "${status}" -eq 0 ]
+  run dycrypt::validate_identity "../personal"
+  [ "${status}" -eq 1 ]
+}
+
+@test "identity_key reads the key without a .key suffix" {
+  _key personal
+  local key
+  dycrypt::identity_key key personal
+  [ "${key}" = "${HOME}/.config/chezmoi/personal" ]
+}
+
+@test "identity_key dies when the identity has no key" {
+  run dycrypt::identity_key key work
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"No age identity for 'work'"* ]]
+}
+
+@test "data layout puts the ciphertext next to the plaintext" {
+  local plain cipher
+  dycrypt::resolve_paths plain cipher personal "jira.yaml" data ""
+  [ "${plain}" = "${DYCRYPT_DOTFILES_DIR}/secrets/data/personal/jira.yaml" ]
+  [ "${cipher}" = "${plain}.age" ]
+}
+
+@test "target layout uses the source folder chezmoi reports" {
+  _manage "${HOME}/.config/zen/profiles/work" "${SRC}/dot_config/zen/profiles/work"
+  local plain cipher
+  dycrypt::resolve_paths plain cipher personal "places.sqlite" "${HOME}/.config/zen/profiles/work" "create"
+  [ "${plain}" = "${HOME}/.config/zen/profiles/work/places.sqlite" ]
+  [ "${cipher}" = "${SRC}/dot_config/zen/profiles/work/create_encrypted_places.sqlite.age" ]
+}
+
+@test "target layout spells only the folders chezmoi does not manage yet" {
+  _manage "${HOME}/.config/zen/profiles/work" "${SRC}/dot_config/zen/profiles/work"
+  local plain cipher
+  dycrypt::resolve_paths plain cipher personal ".metadata-v2" \
+    "${HOME}/.config/zen/profiles/work/storage/new" "create"
+  [ "${cipher}" = "${SRC}/dot_config/zen/profiles/work/storage/new/create_encrypted_private_dot_metadata-v2.age" ]
+}
+
+@test "target layout dies when chezmoi cannot resolve HOME" {
+  : > "${STUB_MAP}"
+  run dycrypt::resolve_paths plain cipher personal "places.sqlite" "${HOME}/.config/zen" "create"
+  [ "${status}" -ne 0 ]
+  [[ "${output}" == *"cannot resolve the source folder"* ]]
+}
+
+@test "encrypt_file encrypts, round-trips and retires the plaintext source" {
+  _key personal
+  local folder="${HOME}/.config/zen/profiles/work"
+  mkdir -p "${folder}" "${SRC}/dot_config/zen/profiles/work"
+  printf 'bookmarks' > "${folder}/places.sqlite"
+  printf 'bookmarks' > "${SRC}/dot_config/zen/profiles/work/create_places.sqlite"
+  _manage "${folder}" "${SRC}/dot_config/zen/profiles/work"
+  _manage "${folder}/places.sqlite" "${SRC}/dot_config/zen/profiles/work/create_places.sqlite"
+
+  dycrypt::encrypt_file personal "places.sqlite" "${folder}" "create" false false
+
+  local cipher="${SRC}/dot_config/zen/profiles/work/create_encrypted_places.sqlite.age"
+  [ -f "${cipher}" ]
+  [ ! -e "${SRC}/dot_config/zen/profiles/work/create_places.sqlite" ]
+  [ -f "${folder}/places.sqlite" ]
+  [ "$(age -d -i "${HOME}/.config/chezmoi/personal" "${cipher}")" = "bookmarks" ]
+}
+
+@test "encrypt_file in dry run writes and removes nothing" {
+  _key personal
+  local folder="${HOME}/.config/app"
+  mkdir -p "${folder}" "${SRC}/dot_config/app"
+  printf 'x' > "${folder}/db.sqlite"
+  printf 'x' > "${SRC}/dot_config/app/create_db.sqlite"
+  _manage "${folder}" "${SRC}/dot_config/app"
+  _manage "${folder}/db.sqlite" "${SRC}/dot_config/app/create_db.sqlite"
+
+  DRY_RUN=true dycrypt::encrypt_file personal "db.sqlite" "${folder}" "create" false false
+
+  [ ! -e "${SRC}/dot_config/app/create_encrypted_db.sqlite.age" ]
+  [ -f "${SRC}/dot_config/app/create_db.sqlite" ]
+}
+
+@test "retire_source keeps a file outside the repository" {
+  local outside="${BATS_TEST_TMPDIR}/outside"
+  : > "${outside}"
+  run dycrypt::retire_source "${outside}" "${SRC}/x.age"
+  [ "${status}" -eq 0 ]
+  [ -f "${outside}" ]
+}
+
+@test "retire_source keeps an encrypted source and the ciphertext itself" {
+  : > "${SRC}/create_encrypted_old.age"
+  dycrypt::retire_source "${SRC}/create_encrypted_old.age" "${SRC}/create_encrypted_new.age"
+  [ -f "${SRC}/create_encrypted_old.age" ]
+  dycrypt::retire_source "${SRC}/create_encrypted_old.age" "${SRC}/create_encrypted_old.age"
+  [ -f "${SRC}/create_encrypted_old.age" ]
+}
+
+@test "decrypt writes a plaintext closed to group and others" {
+  _key personal
+  printf 'secret' > "${BATS_TEST_TMPDIR}/plain"
+  age -e -a -i "${HOME}/.config/chezmoi/personal" -o "${BATS_TEST_TMPDIR}/plain.age" "${BATS_TEST_TMPDIR}/plain"
+  rm "${BATS_TEST_TMPDIR}/plain"
+
+  dycrypt::decrypt personal "${BATS_TEST_TMPDIR}/plain.age" "${BATS_TEST_TMPDIR}/plain" false
+
+  [ "$(cat "${BATS_TEST_TMPDIR}/plain")" = "secret" ]
+  [ "$(stat -c '%a' "${BATS_TEST_TMPDIR}/plain")" = "600" ]
+}

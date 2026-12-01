@@ -1,0 +1,115 @@
+#!{{ .bash }}
+# @file chezmoi-dycrypt
+# @brief Decrypt and encrypt secrets data in chezmoi dotfiles with single custom identity
+# @description The CLI only parses options and resolves paths; the age calls and
+# the chezmoi source path rules live in `scripts/lib/dycrypt.sh` and
+# `scripts/lib/chezmoi_attrs.sh`, where they can be tested without rendering
+# this template.
+DYCRYPT_DOTFILES_DIR="{{ .chezmoi.sourceDir }}/.."
+# shellcheck source={{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh
+. "${DYCRYPT_DOTFILES_DIR}/scripts/lib/dybatpho/init.sh" --modules cli array || exit 1
+# shellcheck source={{ .chezmoi.sourceDir }}/../scripts/lib/chezmoi_attrs.sh
+. "${DYCRYPT_DOTFILES_DIR}/scripts/lib/chezmoi_attrs.sh" || exit 1
+# shellcheck source={{ .chezmoi.sourceDir }}/../scripts/lib/dycrypt.sh
+. "${DYCRYPT_DOTFILES_DIR}/scripts/lib/dycrypt.sh" || exit 1
+dybatpho::register_common_handlers
+
+#######################################
+# @description Options both commands share, declared once as persistent so the
+# subcommands inherit them instead of restating them
+# @noargs
+#######################################
+function _spec_common {
+  dybatpho::opts::param "Log level" LOG_LEVEL --log-level -l init:="info" \
+    validate:"dybatpho::validate_log_level \$OPTARG" persistent:true
+  dybatpho::opts::flag "Dry run" DRY_RUN --dry-run -D on:true off:false init:="false" persistent:true
+  dybatpho::opts::param "Identity type, the file name of its key in ~/.config/chezmoi" \
+    IDENTITY_TYPE --identity-type -i init:="personal" \
+    validate:"dycrypt::validate_identity \$OPTARG" persistent:true
+  dybatpho::opts::param \
+    "Folder of the plain file, default is \`data\` for the \`secrets/data\` store in dotfiles folder" \
+    FOLDER --folder -f init:="data" persistent:true
+  dybatpho::opts::param "List of attributes for chezmoi source file, separate by \`,\`" \
+    ATTRIBUTES --attributes -a init:="" \
+    validate:"chezmoi_attrs::validate \$OPTARG" persistent:true
+  dybatpho::opts::flag "Run even when the output file is already up to date" FORCE --force -F \
+    on:true off:false init:="false" persistent:true
+}
+
+#######################################
+# @description Spec of chezmoi-dycrypt
+# @noargs
+#######################################
+function _spec_main {
+  _spec_common
+  dybatpho::opts::setup "Utilities to work with my secrets data" MAIN_ARGS
+  dybatpho::opts::cmd decrypt _spec_decrypt
+  dybatpho::opts::cmd encrypt _spec_encrypt
+  dybatpho::opts::disp "Show version, the commit of the dotfiles" --version -V \
+    action:"git -C \"\${DYCRYPT_DOTFILES_DIR}\" rev-parse --short HEAD"
+  dybatpho::opts::disp "Show help" --help -h action:"dybatpho::generate_help _spec_main"
+}
+
+#######################################
+# @description Spec of decrypt command
+# @noargs
+#######################################
+function _spec_decrypt {
+  dybatpho::opts::setup "Decrypt secrets data" DECRYPT_ARGS action:"_decrypt \"\${DECRYPT_ARGS[@]}\""
+  dybatpho::opts::arg "Name of the file to decrypt" FILENAME
+  dybatpho::opts::disp "Show help" --help action:"dybatpho::generate_help _spec_decrypt"
+}
+
+#######################################
+# @description Spec of encrypt command
+# @noargs
+#######################################
+function _spec_encrypt {
+  dybatpho::opts::setup "Encrypt secrets data and target file in your home/root folder" ENCRYPT_ARGS \
+    action:"_encrypt \"\${ENCRYPT_ARGS[@]}\""
+  dybatpho::opts::arg "Name of the file to encrypt" FILENAME
+  dybatpho::opts::arg "Name of the other files to encrypt from the same folder" MORE_FILENAMES \
+    required:false variadic:true
+  dybatpho::opts::flag "Remove source file after encryption" REMOVE --remove -r \
+    on:true off:false init:="false"
+  dybatpho::opts::disp "Show help" --help action:"dybatpho::generate_help _spec_encrypt"
+}
+
+#######################################
+# @description Encrypt every named file of one folder with single custom identity
+# @arg $@ string Names of the files to encrypt
+# @note Every file is encrypted in its own subshell, because `dybatpho::die`
+#   ends the shell it runs in: one unreadable file would otherwise abandon the
+#   rest of the batch. The failures are collected and reported together.
+#######################################
+# dyshellint disable=SC2153,SC2154,SC2310 the parser sets the options; each file is tested on its own
+function _encrypt {
+  (($# > 0)) || dybatpho::die "Expected at least one file to encrypt"
+  local filename failed=""
+  local -i failed_count=0
+  for filename in "$@"; do
+    if ! (
+      dycrypt::encrypt_file "${IDENTITY_TYPE}" "${filename}" "${FOLDER}" "${ATTRIBUTES}" \
+        "${FORCE}" "${REMOVE}"
+    ); then
+      failed+=" ${filename}"
+      failed_count+=1
+    fi
+  done
+  ((failed_count == 0)) || dybatpho::die "Cannot encrypt ${failed_count} file(s):${failed}"
+}
+
+#######################################
+# @description Decrypt file with single custom identity
+# @arg $1 string Name of file to decrypt
+#######################################
+# dyshellint disable=SC2153,SC2154 IDENTITY_TYPE, FOLDER, ATTRIBUTES and FORCE are set by the option parser
+function _decrypt {
+  local filename
+  dybatpho::expect_args filename -- "$@"
+  local plain cipher
+  dycrypt::resolve_paths plain cipher "${IDENTITY_TYPE}" "${filename}" "${FOLDER}" "${ATTRIBUTES}"
+  dycrypt::decrypt "${IDENTITY_TYPE}" "${cipher}" "${plain}" "${FORCE}"
+}
+
+dybatpho::generate_from_spec _spec_main "$@"
