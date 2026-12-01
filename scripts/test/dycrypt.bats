@@ -293,5 +293,5 @@ EOF
   dycrypt::decrypt personal "${BATS_TEST_TMPDIR}/plain.age" "${BATS_TEST_TMPDIR}/plain" false
 
   [ "$(cat "${BATS_TEST_TMPDIR}/plain")" = "secret" ]
-  [ "$(stat -c '%a' "${BATS_TEST_TMPDIR}/plain")" = "600" ]
+  [ "$(stat -c '%a' "${BATS_TEST_TMPDIR}/plain" 2> /dev/null || stat -f '%Lp' "${BATS_TEST_TMPDIR}/plain")" = "600" ]
 }

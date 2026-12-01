@@ -281,6 +281,32 @@ function dycrypt::is_encrypted_source {
 }
 
 #######################################
+# @description Make a path absolute and drop `.`, `..` and repeated `/`,
+#   without resolving links (GNU `realpath -m -s`, which macOS lacks)
+# @arg $1 string Path, which need not exist
+# @stdout Absolute path
+#######################################
+function dycrypt::absolute_path {
+  local path
+  dybatpho::expect_args path -- "$@"
+  [[ "${path}" == /* ]] || path="${PWD}/${path}"
+  dybatpho::path_normalize "${path}"
+}
+
+#######################################
+# @description Resolve an existing folder, links included (GNU `realpath -e`,
+#   which macOS lacks)
+# @arg $1 string Folder
+# @stdout Physical path of the folder
+# @exitcode 1 The folder does not exist
+#######################################
+function dycrypt::physical_dir {
+  local dir
+  dybatpho::expect_args dir -- "$@"
+  (CDPATH='' cd -P -- "${dir}" 2> /dev/null && pwd -P)
+}
+
+#######################################
 # @description Remove the plaintext source a ciphertext now replaces
 # @arg $1 string Source path chezmoi kept for the target before encryption, may be empty
 # @arg $2 string Ciphertext path now holding the target
@@ -297,8 +323,8 @@ function dycrypt::retire_source {
   # An empty root would make every absolute path count as inside it.
   dycrypt::check_prerequisites
 
-  previous="$(realpath -m -s -- "${previous}")" || return 1
-  cipher="$(realpath -m -s -- "${cipher}")" || return 1
+  previous="$(dycrypt::absolute_path "${previous}")"
+  cipher="$(dycrypt::absolute_path "${cipher}")"
   if [[ "${previous}" == "${cipher}" ]] || dycrypt::is_encrypted_source "${previous}"; then
     return 0
   fi
@@ -306,8 +332,8 @@ function dycrypt::retire_source {
   # repository; the file itself is not, and a link there is refused, so the
   # file it points at is never the one removed.
   local root folder
-  root="$(realpath -e -- "${DYCRYPT_DOTFILES_DIR}")" || return 1
-  folder="$(realpath -e -- "$(dybatpho::path_dirname "${previous}")")" || folder=""
+  root="$(dycrypt::physical_dir "${DYCRYPT_DOTFILES_DIR}")" || return 1
+  folder="$(dycrypt::physical_dir "$(dybatpho::path_dirname "${previous}")")" || folder=""
   if [[ -z "${folder}" || "${folder}/" != "${root}"/* || -L "${previous}" ]] \
     || ! dybatpho::is file "${previous}"; then
     dybatpho::error "Not removing ${previous}: not a plain file inside ${root}, remove it by hand"
@@ -329,9 +355,13 @@ function dycrypt::adopt_link {
   local plain previous
   dybatpho::expect_args plain previous -- "$@"
   [[ -n "${previous}" && -L "${plain}" ]] || return 0
-  [[ "$(realpath -m -- "${plain}")" == "$(realpath -m -- "${previous}")" ]] || return 0
+  local target source
+  target="$(realpath -- "${plain}" 2> /dev/null)" || return 0
+  source="$(realpath -- "${previous}" 2> /dev/null)" || return 0
+  [[ "${target}" == "${source}" ]] || return 0
   dybatpho::info "Replace the link ${plain} with a copy of ${previous}"
-  dybatpho::dry_run -- cp --remove-destination -- "${previous}" "${plain}" \
+  # The link goes first: cp would write through it onto the source itself.
+  { dybatpho::dry_run -- rm -f -- "${plain}" && dybatpho::dry_run -- cp -- "${previous}" "${plain}"; } \
     || dybatpho::die "Cannot replace the link ${plain} with a copy"
 }
 
