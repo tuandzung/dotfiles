@@ -1,0 +1,35 @@
+# ruff config for Python code blocks on Confluence pages.
+# Derived from the user's ruff.toml from projects, trimmed for snippets
+# rather than modules: no required `from __future__` import, no docstring
+# rules, nothing Airflow- or pytest-specific. extend-select keeps ruff's
+# default rules (F401 unused import and the rest of F, E4/E7/E9).
+line-length = 88
+
+[lint]
+extend-select = [
+  "I",      # isort
+  "UP",     # pyupgrade
+  "ISC",    # implicit string concatenation
+  "G",      # flake8-logging-format
+  "LOG",    # flake8-logging
+  "E",      # pycodestyle errors
+  "W",      # pycodestyle warnings
+  "PLW",    # pylint warnings
+  "RUF015", # unnecessary iterable allocation for first element
+  "RUF019", # unnecessary key check
+  "PGH004", # blanket noqa
+  "SIM300", # yoda condition
+  "B006",   # mutable argument default
+  "B007",   # unused loop variable
+  "B012",   # return/break/continue in finally
+  "TRY002", # raise bare Exception
+  "RET505", # unnecessary else after return
+  "RET506", # unnecessary else after raise
+  "RET507", # unnecessary else after continue
+  "RET508", # unnecessary else after break
+]
+ignore = [
+  "E501",    # a snippet may run long; the page wraps it
+  "E731",    # lambda assignment
+  "PLW2901", # loop variable overwritten, common in short examples
+]
