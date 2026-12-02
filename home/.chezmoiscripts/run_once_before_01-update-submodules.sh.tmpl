@@ -13,13 +13,22 @@ git -C "${repo_root}" submodule sync --recursive
 git -C "${repo_root}" submodule update --init \
   {{- if not .isHeadless }}
   {{-   if eq .browser "ZEN" }}
-  home/dot_config/zen/profiles \
+  home/dot_config/zen/profiles/personal \
+  {{-   range .browserEnterpriseProfiles }}
+  home/dot_config/zen/profiles/enterprise_{{ . }} \
+  {{-   end }}
   {{-   else }}
-  home/dot_config/firefox/profiles \
+  home/dot_config/firefox/profiles/personal \
+  {{-   range .browserEnterpriseProfiles }}
+  home/dot_config/firefox/profiles/enterprise_{{ . }} \
+  {{-   end }}
   home/.chezmoitemplates/firefox/chrome/lepton \
   {{-   end }}
   home/.chezmoitemplates/firefox/chrome/fx-autoconfig \
-  home/dot_config/thunderbird/profiles \
+  home/dot_config/thunderbird/profiles/personal \
+  {{-   range .mailEnterpriseProfiles }}
+  home/dot_config/thunderbird/profiles/enterprise_{{ . }} \
+  {{-   end }}
   home/dot_config/mpv \
   home/Wallpapers \
   {{- end }}
