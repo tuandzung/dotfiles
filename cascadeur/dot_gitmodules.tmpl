@@ -21,10 +21,13 @@
 [submodule "thunderbird-personal"]
 	path = home/dot_config/thunderbird/profiles/personal
 	url = {{ $github }}tuandzung/Thunderbird.git
-[submodule "thunderbird-work"]
-	path = home/dot_config/thunderbird/profiles/enterprise_TCV
+	branch = personal
+{{-   range .mailEnterpriseProfiles }}
+[submodule "thunderbird-enterprise_{{ . }}"]
+	path = home/dot_config/thunderbird/profiles/enterprise_{{ . }}
 	url = {{ $github }}tuandzung/Thunderbird.git
-  branch = work
+	branch = enterprise_{{ . }}
+{{-   end }}
 [submodule "mpv"]
 	path = home/dot_config/mpv
 	url = {{ $github }}tuandzung/mpv.git
@@ -32,21 +35,26 @@
 [submodule "firefox-personal"]
 	path = home/dot_config/firefox/profiles/personal
 	url = {{ $github }}tuandzung/FirefoxPersonal.git
+	branch = personal
+{{-   range .browserEnterpriseProfiles }}
+[submodule "firefox-enterprise_{{ . }}"]
+	path = home/dot_config/firefox/profiles/enterprise_{{ . }}
+	url = {{ $github }}tuandzung/FirefoxPersonal.git
+	branch = enterprise_{{ . }}
+{{-   end }}
 [submodule "lepton"]
 	path = home/.chezmoitemplates/firefox/chrome/lepton
 	url = {{ $github }}black7375/Firefox-UI-Fix.git
-[submodule "firefox-work"]
-	path = home/dot_config/firefox/profiles/enterprise_TCV
-	url = {{ $github }}tuandzung/FirefoxPersonal.git
-	branch = work
 {{-   else }}
 [submodule "zen-personal"]
 	path = home/dot_config/zen/profiles/personal
 	url = {{ $github }}tuandzung/FirefoxPersonal.git
-  branch = zen-personal
-[submodule "zen-work"]
-	path = home/dot_config/zen/profiles/enterprise_TCV
+	branch = personal
+{{-   range .browserEnterpriseProfiles }}
+[submodule "zen-enterprise_{{ . }}"]
+	path = home/dot_config/zen/profiles/enterprise_{{ . }}
 	url = {{ $github }}tuandzung/FirefoxPersonal.git
-  branch = zen-work
+	branch = enterprise_{{ . }}
+{{-   end }}
 {{-   end }}
 {{- end }}

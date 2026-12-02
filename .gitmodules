@@ -1,46 +1,34 @@
-[submodule "nvim"]
-	path = home/dot_config/nvim
-	url = git@github.com:tuandzung/vim-config.git
-[submodule "icons"]
-	path = modules/icons
-	url = git@github.com:tuandzung/icons.git
-[submodule "firefox-personal"]
-	path = home/dot_config/firefox/profiles/personal
-	url = git@github.com:tuandzung/FirefoxPersonal.git
-[submodule "lepton"]
-	path = home/.chezmoitemplates/firefox/chrome/lepton
-	url = git@github.com:black7375/Firefox-UI-Fix.git
-[submodule "firefox-work"]
-	path = home/dot_config/firefox/profiles/enterprise_TCV
-	url = git@github.com:tuandzung/FirefoxPersonal.git
-	branch = work
-[submodule "wallpapers"]
-	path = home/Wallpapers
-	url = git@github.com:tuandzung/wallpapers.git
-[submodule "zen-personal"]
-	path = home/dot_config/zen/profiles/personal
-	url = git@github.com:tuandzung/FirefoxPersonal.git
-  branch = zen-personal
-[submodule "zen-work"]
-	path = home/dot_config/zen/profiles/enterprise_TCV
-	url = git@github.com:tuandzung/FirefoxPersonal.git
-  branch = zen-work
-[submodule "fx-autoconfig"]
-	path = home/.chezmoitemplates/firefox/chrome/fx-autoconfig
-	url = git@github.com:MrOtherGuy/fx-autoconfig.git
-[submodule "thunderbird-personal"]
-	path = home/dot_config/thunderbird/profiles/personal
-	url = git@github.com:tuandzung/Thunderbird.git
-[submodule "thunderbird-work"]
-	path = home/dot_config/thunderbird/profiles/enterprise_TCV
-	url = git@github.com:tuandzung/Thunderbird.git
-  branch = work
-[submodule "mpv"]
-	path = home/dot_config/mpv
-	url = git@github.com:tuandzung/mpv.git
-[submodule "scripts/lib/expect-age"]
-	path = scripts/lib/expect-age
-	url = https://github.com/dynamotn/expect-age.git
 [submodule "scripts/lib/dybatpho"]
 	path = scripts/lib/dybatpho
 	url = https://github.com/dynamotn/dybatpho.git
+[submodule "nvim"]
+	path = home/dot_config/nvim
+	url = https://github.com/tuandzung/vim-config.git
+[submodule "icons"]
+	path = modules/icons
+	url = https://github.com/tuandzung/icons.git
+[submodule "wallpapers"]
+	path = home/Wallpapers
+	url = https://github.com/tuandzung/wallpapers.git
+[submodule "fx-autoconfig"]
+	path = home/.chezmoitemplates/firefox/chrome/fx-autoconfig
+	url = https://github.com/MrOtherGuy/fx-autoconfig.git
+[submodule "thunderbird-personal"]
+	path = home/dot_config/thunderbird/profiles/personal
+	url = https://github.com/tuandzung/Thunderbird.git
+	branch = personal
+[submodule "thunderbird-enterprise_TCV"]
+	path = home/dot_config/thunderbird/profiles/enterprise_TCV
+	url = https://github.com/tuandzung/Thunderbird.git
+	branch = enterprise_TCV
+[submodule "mpv"]
+	path = home/dot_config/mpv
+	url = https://github.com/tuandzung/mpv.git
+[submodule "zen-personal"]
+	path = home/dot_config/zen/profiles/personal
+	url = https://github.com/tuandzung/FirefoxPersonal.git
+	branch = personal
+[submodule "zen-enterprise_TCV"]
+	path = home/dot_config/zen/profiles/enterprise_TCV
+	url = https://github.com/tuandzung/FirefoxPersonal.git
+	branch = enterprise_TCV
