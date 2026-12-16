@@ -1,17 +1,19 @@
-#!{{ lookPath "bash" }}
-set -Eeou pipefail
-source {{ .chezmoi.workingTree }}/scripts/logger.sh
-trap "_error \"Can't setup ytproxy\"" ERR
-
+#!{{ .bash }}
+# @file 04-setup-ytproxy.sh
+# @brief Build mpv's http-ytproxy and its throwaway MITM certificate
+# @description Builds the proxy in its submodule, keeps the binary and drops
+# the build tree; nothing to do on a headless machine.
 {{- if not .isHeadless }}
-MPV_SCRIPTS_DIR={{ .chezmoi.homeDir }}/.config/mpv/scripts
+. "{{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh" || exit 1
+dybatpho::register_common_handlers
 
-_notice "Setup ytproxy for mpv"
-cd $MPV_SCRIPTS_DIR/http-ytproxy
+dybatpho::header "Setup ytproxy for mpv"
+cd "{{ .chezmoi.homeDir }}/.config/mpv/scripts/http-ytproxy"
 cargo build --release
 cp target/release/http-ytproxy .
-# generate private keys for mitm proxy (they don't matter)
-openssl req -x509 -newkey rsa:4096 -keyout key.pem -out cert.pem -days 3650 -passout pass:"third-wheel" -subj "/C=US/ST=private/L=province/O=city/CN=hostname.example.com"
+# The MITM proxy's private key; its value does not matter.
+openssl req -x509 -newkey rsa:4096 -keyout key.pem -out cert.pem -days 3650 -passout pass:"third-wheel" \
+  -subj "/C=US/ST=private/L=province/O=city/CN=hostname.example.com"
 rm -rf target Cargo.lock
-_success "Setup ytproxy for mpv done"
+dybatpho::success "Setup ytproxy for mpv"
 {{- end }}

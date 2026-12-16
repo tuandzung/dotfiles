@@ -1,8 +1,10 @@
-#!{{ lookPath "bash" }}
-set -Eeou pipefail
-source {{ .chezmoi.workingTree }}/scripts/logger.sh
-trap "_error \"Can't setup neovim\"" ERR
+#!{{ .bash }}
+# @file 03-setup-nvim.sh
+# @brief Sync neovim's plugins
+# @description Runs lazy.nvim's sync headless: install, clean and update the plugins.
+. "{{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh" || exit 1
+dybatpho::register_common_handlers
 
-_notice "Setup neovim"
+dybatpho::header "Setup neovim"
 nvim --headless "+Lazy! sync" +qa
-_success "Setup neovim"
+dybatpho::success "Setup neovim"

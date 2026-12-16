@@ -1,34 +1,37 @@
-#!{{ lookPath "bash" }}
-set -Eeou pipefail
-source {{ .chezmoi.workingTree }}/scripts/logger.sh
-trap "_error \"Can't setup hyprland\"" ERR
-
+#!{{ .bash }}
+# @file 03-setup-hyprland.sh
+# @brief Install the hyprland plugins listed in plugins.list
+# @description Runs again whenever the list changes, through its hash below.
+# Each line of the list is `owner/repo:plugin[,plugin...]`.
 {{- if not .isHeadless }}
-_notice "Setup hyprland"
-#{{- $configHash := joinPath .chezmoi.sourceDir "dot_config/hypr/hyprland/plugins.list" | include | sha256sum }}
-{{/* check list plugin is empty or not */}}
+{{- $list := joinPath .chezmoi.sourceDir "dot_config/hypr/hyprland/plugins.list" }}
+{{- $configHash := $list | include | sha256sum }}
+{{- /* The hash of an empty list: nothing to install. */}}
 {{- if ne $configHash "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" }}
 # config hash: {{ $configHash }}
+. "{{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh" || exit 1
+dybatpho::register_common_handlers
 
-if ! [[ -v HYPRLAND_INSTANCE_SIGNATURE ]]; then
-  exit
-fi
-_progress "Install hyprland's header"
+dybatpho::header "Setup hyprland"
+# hyprpm needs a running hyprland session.
+[[ -v HYPRLAND_INSTANCE_SIGNATURE ]] || exit 0
+dybatpho::progress "Install hyprland's header"
 hyprpm update -v
 
-_progress "Install plugins"
-while IFS="\n" read -r plugin; do
-  plugin_repo=${plugin%:*}
-  _progress "Adding repo ${plugin_repo}"
-  yes | hyprpm add -f https://github.com/${plugin_repo} || true
-  IFS="," read -r -a plugin_names <<< ${plugin#*:}
-  for plugin_name in "${plugin_names[@]}"; do
-    _progress "Install plugin ${plugin_name}"
-    hyprpm enable ${plugin_name}
+dybatpho::progress "Install plugins"
+while IFS= read -r plugin || [[ -n "${plugin}" ]]; do
+  [[ -n "${plugin}" ]] || continue
+  plugin_repo="${plugin%:*}"
+  dybatpho::progress "Adding repo ${plugin_repo}"
+  yes | hyprpm add -f "https://github.com/${plugin_repo}" || true
+  IFS="," read -r -a plugin_names <<< "${plugin#*:}"
+  for plugin_name in ${plugin_names[@]+"${plugin_names[@]}"}; do
+    dybatpho::progress "Install plugin ${plugin_name}"
+    hyprpm enable "${plugin_name}"
   done
-done < {{ joinPath .chezmoi.sourceDir "dot_config/hypr/hyprland/plugins.list" }}
+done < "{{ $list }}"
 
 hyprpm reload -n
-_success "Setup hyprland"
+dybatpho::success "Setup hyprland"
 {{- end }}
 {{- end }}

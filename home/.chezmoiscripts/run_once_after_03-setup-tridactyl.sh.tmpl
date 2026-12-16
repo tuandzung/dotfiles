@@ -1,13 +1,19 @@
-#!{{ lookPath "bash" }}
-set -Eeou pipefail
-source {{ .chezmoi.workingTree }}/scripts/logger.sh
-trap "rm -rf TEMP && _error \"Can't setup tridactyl\"" ERR
-
+#!{{ .bash }}
+# @file 03-setup-tridactyl.sh
+# @brief Install tridactyl's native messenger
+# @description Fetches the messenger's installer from its master branch and
+# runs it; nothing to do on a headless machine.
 {{- if not .isHeadless }}
-TEMP=$(mktemp)
-_notice "Setup tridactyl"
-curl -fsSl https://raw.githubusercontent.com/tridactyl/native_messenger/master/installers/install.sh -o "$TEMP"
-sh "$TEMP" master
-rm -rf "$TEMP"
-_success "Setup tridactyl"
+. "{{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh" --modules network || exit 1
+dybatpho::register_common_handlers
+
+dybatpho::header "Setup tridactyl"
+# Removed on exit, whether the install succeeds or not.
+installer=""
+dybatpho::create_temp installer ".sh"
+dybatpho::curl_timeout \
+  https://raw.githubusercontent.com/tridactyl/native_messenger/master/installers/install.sh "${installer}" 10 120
+# dyshellint disable=BSG160 the installer tracks master; there is no checksum to pin
+sh "${installer}" master
+dybatpho::success "Setup tridactyl"
 {{- end }}

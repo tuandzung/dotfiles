@@ -1,23 +1,26 @@
-#!{{ lookPath "bash" }}
-set -Eeou pipefail
-source {{ .chezmoi.workingTree }}/scripts/logger.sh
-trap "_error \"Can't setup fish shell\"" ERR
+#!{{ .bash }}
+# @file 03-setup-fish.sh
+# @brief Make fish the login shell and install its plugins
+# @description Runs again whenever the plugin list changes, through its hash below.
+. "{{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh" || exit 1
+dybatpho::register_common_handlers
 
-_notice "Setup fish shell"
+dybatpho::header "Setup fish shell"
 # plugins hash: {{ joinPath .chezmoi.homeDir ".config/fish/plugins.list" | include | sha256sum }}
-if [[ $SHELL != "$(which fish)" ]]; then
-  _info "Change default shell to fish"
+fish_path="$(command -v fish)"
+if [[ "${SHELL:-}" != "${fish_path}" ]]; then
+  dybatpho::progress "Change default shell to fish"
   {{- if eq .chezmoi.os "linux" }}
-  # We need chsh without sudo cause sometimes we don't have sudo permissions on collaborative environment
-  chsh -s "$(which fish)"
+  # chsh without sudo: a shared machine may not grant it.
+  chsh -s "${fish_path}"
   {{- else if eq .chezmoi.os "darwin" }}
-  echo "$(which fish)" | sudo tee -a /etc/shells
-  chsh -s "$(which fish)" || :
+  echo "${fish_path}" | sudo tee -a /etc/shells
+  chsh -s "${fish_path}" || :
   {{- else }}
   chsh -s fish
   {{- end }}
 fi
-rm -rf {{ .chezmoi.homeDir }}/.config/fish/{conf.d,functions,completions,fishd*}
-fish {{ .chezmoi.homeDir }}/.config/fish/setup.fish
-
-_success "Setup fish shell"
+fish_config="{{ .chezmoi.homeDir }}/.config/fish"
+rm -rf "${fish_config}"/{conf.d,functions,completions} "${fish_config}"/fishd*
+fish "${fish_config}/setup.fish"
+dybatpho::success "Setup fish shell"
