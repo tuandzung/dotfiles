@@ -15,7 +15,7 @@ setup_file() {
   command -v jq > /dev/null || skip "jq is not installed"
   local root name
   root="$(realpath "${BATS_TEST_DIRNAME}/../..")"
-  for name in log-tool verify-on-stop worktree-create worktree-remove lint-shell; do
+  for name in log-tool verify-on-stop worktree-create worktree-remove lint-shell route-agent; do
     chezmoi execute-template --source "${root}" \
       --file "${root}/home/private_dot_claude/hooks/executable_${name}.sh.tmpl" \
       > "${BATS_FILE_TMPDIR}/${name}.sh"
@@ -438,4 +438,119 @@ need_lint() {
   printf '#!/usr/bin/env bash\n: \n' > "${TMP}/executable_tool.sh"
   lint "${TMP}/executable_tool.sh"
   [[ "${stderr}" != *BSG037* ]]
+}
+
+# ------------------------------------------------------------- route-agent
+
+# The project and config dirs the gate looks in for agent definitions, kept
+# inside the test so the machine's own agents never decide a case.
+route_env() {
+  export CLAUDE_PROJECT_DIR="${TMP}/project" CLAUDE_CONFIG_DIR="${TMP}/config"
+  mkdir -p "${CLAUDE_PROJECT_DIR}/.claude/agents" "${CLAUDE_CONFIG_DIR}/agents"
+  unset CLAUDE_AGENT_ROUTING
+}
+
+# A spawn of a subagent type with no model, in session s1.
+spawn() {
+  printf '{"session_id":"s1","tool_input":{"subagent_type":"%s","description":"d","prompt":"p"}}' "$1"
+}
+
+decision() {
+  jq -r '.hookSpecificOutput.permissionDecision // "none"' <<< "$1"
+}
+
+@test "route-agent: a spawn with no model is denied with how to route it" {
+  route_env
+  run_hook route-agent "$(spawn general-purpose)" gate
+  [ "${status}" -eq 0 ]
+  [ "$(decision "${output}")" = deny ]
+  reason="$(jq -r .hookSpecificOutput.permissionDecisionReason <<< "${output}")"
+  [[ "${reason}" == *"haiku for search"* && "${reason}" == *"opus for review"* ]]
+  [[ "${reason}" == *'laya_preset with preset "router"'* && "${reason}" == *"0-1 haiku, 2 sonnet, 3 opus"* ]]
+}
+
+@test "route-agent: a spawn naming a model, or a fork, passes untouched" {
+  route_env
+  run_hook route-agent '{"session_id":"s1","tool_input":{"subagent_type":"code-reviewer","model":"sonnet"}}' gate
+  [ "${status}" -eq 0 ]
+  [ -z "${output}" ]
+  run_hook route-agent '{"session_id":"s1","tool_input":{"subagent_type":"fork","prompt":"p"}}' gate
+  [ "${status}" -eq 0 ]
+  [ -z "${output}" ]
+}
+
+@test "route-agent: an agent_tiers type gets its tier's model, every other field kept" {
+  route_env
+  run_hook route-agent "$(spawn code-reviewer)" gate
+  [ "${status}" -eq 0 ]
+  [ "$(decision "${output}")" = allow ]
+  [ "$(jq -c .hookSpecificOutput.updatedInput <<< "${output}")" \
+    = '{"subagent_type":"code-reviewer","description":"d","prompt":"p","model":"opus"}' ]
+}
+
+@test "route-agent: agent_tiers wins over the model a definition pins" {
+  route_env
+  printf -- '---\nname: search-specialist\nmodel: sonnet\n---\n' \
+    > "${CLAUDE_CONFIG_DIR}/agents/search-specialist.md"
+  run_hook route-agent "$(spawn search-specialist)" gate
+  [ "$(jq -r .hookSpecificOutput.updatedInput.model <<< "${output}")" = haiku ]
+}
+
+@test "route-agent: a definition pinning a model passes, one on inherit does not" {
+  route_env
+  printf -- '---\nname: pinned\nmodel: "sonnet"\n---\n' > "${CLAUDE_PROJECT_DIR}/.claude/agents/pinned.md"
+  printf -- '---\nname: loose\nmodel: inherit\n---\n' > "${CLAUDE_CONFIG_DIR}/agents/loose.md"
+  run_hook route-agent "$(spawn pinned)" gate
+  [ -z "${output}" ]
+  run_hook route-agent "$(spawn loose)" gate
+  [ "$(decision "${output}")" = deny ]
+}
+
+@test "route-agent: a model line outside the frontmatter does not count" {
+  route_env
+  printf -- '---\nname: body\n---\nmodel: sonnet\n' > "${CLAUDE_CONFIG_DIR}/agents/body.md"
+  run_hook route-agent "$(spawn body)" gate
+  [ "$(decision "${output}")" = deny ]
+}
+
+@test "route-agent: a laya call recorded in this session opens the gate for 15 minutes" {
+  route_env
+  run_hook route-agent '{"session_id":"s1","tool_name":"mcp__laya__laya_preset"}' record
+  [ "${status}" -eq 0 ]
+  [ -z "${output}" ]
+  run_hook route-agent "$(spawn general-purpose)" gate
+  [ -z "${output}" ]
+}
+
+@test "route-agent: an old record, or another session's, keeps the gate shut" {
+  route_env
+  mkdir -p "${XDG_STATE_HOME}/claude"
+  printf '{"ts":%s,"session":"s1"}\n{"ts":%s,"session":"s2"}\n' "$(($(date +%s) - 901))" "$(date +%s)" \
+    > "${XDG_STATE_HOME}/claude/agent-routes.jsonl"
+  run_hook route-agent "$(spawn general-purpose)" gate
+  [ "$(decision "${output}")" = deny ]
+}
+
+@test "route-agent: warn lets the spawn through with the advice as context" {
+  route_env
+  CLAUDE_AGENT_ROUTING=warn run_hook route-agent "$(spawn general-purpose)" gate
+  [ "$(decision "${output}")" = none ]
+  [[ "$(jq -r .hookSpecificOutput.additionalContext <<< "${output}")" == *laya_preset* ]]
+}
+
+@test "route-agent: off turns the gate off, tiers included" {
+  route_env
+  CLAUDE_AGENT_ROUTING=off run_hook route-agent "$(spawn code-reviewer)" gate
+  [ "${status}" -eq 0 ]
+  [ -z "${output}" ]
+}
+
+@test "route-agent: input that is not JSON passes, and record writes nothing" {
+  route_env
+  run_hook route-agent 'not json' gate
+  [ "${status}" -eq 0 ]
+  [ -z "${output}" ]
+  run_hook route-agent '{"tool_name":"mcp__laya__laya_preset"}' record
+  [ "${status}" -eq 0 ]
+  [ ! -e "${XDG_STATE_HOME}/claude/agent-routes.jsonl" ]
 }

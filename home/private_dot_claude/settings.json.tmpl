@@ -161,9 +161,38 @@
             "async": true
           }
         ]
+      },
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.claude/hooks/route-agent.sh gate"
+          }
+        ]
       }
     ],
     "PostToolUse": [
+      {
+        "matcher": "Agent|Task",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.claude/hooks/log-tool.sh agent",
+            "async": true
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__laya__laya_preset|mcp__laya__laya_predict|mcp__laya__laya_decide",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash ~/.claude/hooks/route-agent.sh record",
+            "async": true
+          }
+        ]
+      },
       {
         "matcher": "Edit|Write|MultiEdit",
         "hooks": [

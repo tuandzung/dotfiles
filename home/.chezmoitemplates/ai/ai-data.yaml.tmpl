@@ -111,6 +111,19 @@ model_tiers:
   standard: sonnet
   strong: opus
 
+# The tier each subagent type runs on when the spawn names no model, where
+# the upstream definition's choice is wrong for the job: review and security
+# judgments never run below the strongest tier, search and lookups run on the
+# fast one. The route-agent hook writes the tier's model into the call.
+agent_tiers:
+  code-reviewer: strong
+  security-auditor: strong
+  architect-reviewer: strong
+  research-analyst: standard
+  accessibility-tester: standard
+  search-specialist: fast
+  data-researcher: fast
+
 # MCP servers registered into every installed agent through its own
 # `mcp add` (run_onchange_after_05-register-mcp.sh, scripts/lib/agent_mcp.sh):
 # no agent's settings file is templated, and servers added by hand under
@@ -140,6 +153,13 @@ policy:
     allow:
       - "Bash(git wt *)"
       - "Bash(rtk git wt *)"
+      # laya answers from a loopback model and reads or writes nothing else;
+      # the route-agent gate sends Claude here before most spawns.
+      - "mcp__laya__laya_preset"
+      - "mcp__laya__laya_predict"
+      - "mcp__laya__laya_decide"
+      - "mcp__laya__laya_route"
+      - "mcp__laya__laya_status"
     ask:
       - "Bash(git push)"
       - "Bash(git push:*)"

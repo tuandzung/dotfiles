@@ -1,0 +1,102 @@
+#!{{ .bash }}
+# @file route-agent.sh
+# @brief Require a routing decision before Claude spawns a subagent
+# @description Two modes, one per hook:
+#
+# - `record` (PostToolUse on the laya tools that answer a question) notes
+#   that this session asked laya how hard a job is, in
+#   `${XDG_STATE_HOME:-~/.local/state}/claude/agent-routes.jsonl`.
+# - `gate` (PreToolUse on Agent and Task) decides, in this order:
+#   1. a spawn that names a `model`, or a `fork` (which keeps the parent's
+#      model), passes as it is;
+#   2. a subagent type listed in `agent_tiers` of ai-data.yaml.tmpl gets that
+#      tier's model written into the call, over whatever its definition pins;
+#   3. a subagent whose definition in `.claude/agents/` pins a `model` (not
+#      `inherit`) passes;
+#   4. so does any spawn of a session that recorded a laya call in the last
+#      15 minutes;
+#   5. anything else is denied, with the reason telling Claude how to route
+#      it. `CLAUDE_AGENT_ROUTING=warn` lets it through with that text as
+#      context instead; `off` turns the gate off.
+#
+# Input that does not parse is let through: the gate must never wedge a
+# session on garbage. `record` prints nothing and always exits 0.
+. "{{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh" --modules json date \
+  || {
+    # Fail open, but say so: the gate is off until dybatpho loads again.
+    printf 'route-agent: dybatpho failed to load, skipping the gate\n' >&2
+    exit 0
+  }
+dybatpho::register_common_handlers
+# A DRY_RUN exported for another tool must not turn this hook's writes into no-ops.
+unset DRY_RUN DYBATPHO_DRY_RUN
+{{ $d := includeTemplate "ai/ai-data.yaml.tmpl" . | fromYaml -}}
+{{ $tier := $d.model_tiers -}}
+
+mode="${1:-gate}"
+dir="$(dybatpho::xdg_state_dir claude 2> /dev/null)" || exit 0
+ledger="${dir}/agent-routes.jsonl"
+input="$(cat)"
+session="$(dybatpho::json_get "${input}" '.session_id // "" | strings' 2> /dev/null)" || exit 0
+now="$(dybatpho::date_now)"
+
+if [[ "${mode}" == record ]]; then
+  [[ -n "${session}" ]] || exit 0
+  (dybatpho::ensure_dir "${dir}") &> /dev/null || exit 0
+  dybatpho::json_object ts:json "${now}" session "${session}" >> "${ledger}" 2> /dev/null || true
+  exit 0
+fi
+
+routing="${CLAUDE_AGENT_ROUTING:-block}"
+[[ "${routing}" != off ]] || exit 0
+routed="$(dybatpho::json_get "${input}" '(.tool_input.model // "" | strings | length > 0)
+  or ((.tool_input.subagent_type // "") == "fork")' 2> /dev/null)" || exit 0
+[[ "${routed}" != true ]] || exit 0
+agent="$(dybatpho::json_get "${input}" '.tool_input.subagent_type // "" | strings' 2> /dev/null)" || agent=""
+
+# The model each listed subagent type runs on, whatever its definition says.
+case "${agent}" in
+{{- range $name, $level := $d.agent_tiers }}
+  {{ $name | quote }}) model={{ get $tier $level | quote }} ;;
+{{- end }}
+  *) model="" ;;
+esac
+if [[ -n "${model}" ]]; then
+  # The whole input is replaced, so it carries every field Claude sent.
+  updated="$(dybatpho::json_eval "${input}" \
+    ".tool_input + {model: $(dybatpho::json_string "${model}")}" 2> /dev/null)" || exit 0
+  output="$(dybatpho::json_object hookEventName PreToolUse permissionDecision allow \
+    permissionDecisionReason "agent_tiers routes ${agent} to ${model}" updatedInput:json "${updated}")"
+  dybatpho::json_object hookSpecificOutput:json "${output}"
+  exit 0
+fi
+
+# A subagent whose definition pins a model (not `inherit`) is routed already.
+if [[ "${agent}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  for def in "${CLAUDE_PROJECT_DIR:-${PWD}}/.claude/agents/${agent}.md" \
+    "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}/agents/${agent}.md"; do
+    dybatpho::is file "${def}" || continue
+    pinned="$(awk 'NR == 1 && $0 != "---" { exit } NR > 1 && $0 == "---" { exit }
+      NR > 1 && sub(/^model:[ \t]*/, "") { gsub(/["\047 \t]/, ""); print; exit }' "${def}" 2> /dev/null)" || pinned=""
+    [[ -z "${pinned}" || "${pinned}" == inherit ]] || exit 0
+    break
+  done
+fi
+if [[ -n "${session}" ]] && dybatpho::is file "${ledger}" \
+  && jq -e --arg s "${session}" --argjson since "$((now - 900))" \
+    'select(.session == $s and .ts >= $since)' "${ledger}" &> /dev/null; then
+  exit 0
+fi
+
+reason="Pick the model for this subagent before spawning it: set model ({{ $tier.fast }} for search, lookups and"
+reason+=" summaries, {{ $tier.standard }} for routine coding, {{ $tier.strong }} for review, security and design"
+reason+=" judgments), or call laya_preset with preset \"router\" and state {\"request\": <the brief>}, then map its"
+reason+=" difficulty: 0-1 {{ $tier.fast }}, 2 {{ $tier.standard }}, 3 {{ $tier.strong }}. A fork keeps your model and needs neither."
+if [[ "${routing}" == warn ]]; then
+  output="$(dybatpho::json_object hookEventName PreToolUse additionalContext "${reason}")"
+else
+  output="$(dybatpho::json_object hookEventName PreToolUse permissionDecision deny \
+    permissionDecisionReason "${reason}")"
+fi
+dybatpho::json_object hookSpecificOutput:json "${output}"
+exit 0
