@@ -395,7 +395,12 @@ def _iter_binary_tools(all_tools: Iterable[Tool]) -> Iterator[Tool]:
         if tool and tool.get("method") == "binary":
             yield tool
 
-def binaries_installer(tools: Iterable[Tool], *, ctx: InstallerContext | None = None) -> None:
+def binaries_installer(
+    tools: Iterable[Tool],
+    *,
+    ctx: InstallerContext | None = None,
+    on_installed: Callable[[Tool], None] | None = None,
+) -> None:
     flag_install_is_essential_only = os.environ.get("FLAG_INSTALL_IS_ESSENTIAL_ONLY")
     flag_install_not_exists_only = os.environ.get("FLAG_INSTALL_NOT_EXISTS_ONLY")
 
@@ -480,6 +485,8 @@ def binaries_installer(tools: Iterable[Tool], *, ctx: InstallerContext | None = 
                         install_dir=ctx.install_dir,
                     )
                     logger.info(f"Successfully extracted and installed {release_asset}\n")
+                if on_installed:
+                    on_installed(tool)
     finally:
         if own_ctx:
             _cleanup_temp_dir(ctx.temp_dir)

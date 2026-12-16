@@ -5,7 +5,7 @@ import os
 import shlex
 import subprocess
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
@@ -62,7 +62,10 @@ def install_dependencies(dependencies: Iterable[str]) -> None:
         run_shell_command(f"FLAG_INSTALL_NOT_EXISTS_ONLY=true tep_{dep_method} -t {dep_name}")
         _installed_dependencies.add(dep_name)
 
-def shell_installer(packages: Iterable[ShellTool]) -> None:
+def shell_installer(
+    packages: Iterable[ShellTool],
+    on_installed: Callable[[ShellTool], None] | None = None,
+) -> None:
     flag_install_is_essential_only = os.environ.get("FLAG_INSTALL_IS_ESSENTIAL_ONLY")
 
     for pkg in packages:
@@ -85,6 +88,8 @@ def shell_installer(packages: Iterable[ShellTool]) -> None:
             run_shell_command(content)
 
         logger.info(f"Package {name} installed successfully.")
+        if on_installed:
+            on_installed(pkg)
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog=Path(argv[0]).name)

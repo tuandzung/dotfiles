@@ -113,3 +113,18 @@ def test_ubuntu_rejects_unknown_package_manager(monkeypatch: pytest.MonkeyPatch)
         )
 
     assert calls == []
+
+
+def test_no_os_work_skips_the_repository_update(monkeypatch: pytest.MonkeyPatch) -> None:
+    synced: list[str] = []
+    monkeypatch.setattr(os_installer, "update_repositories", synced.append)
+    recorded: list[str] = []
+
+    os_installer.os_packages_installer(
+        "gentoo",
+        [{"name": "alt-tab", "macos": {"packages": [{"name": "alt-tab"}]}}],
+        lambda tool: recorded.append(tool["name"]),
+    )
+
+    assert synced == []
+    assert recorded == ["alt-tab"]

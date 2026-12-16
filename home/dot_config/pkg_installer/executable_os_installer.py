@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
@@ -434,30 +434,42 @@ def install_packages(packages: Iterable[PackageConfig], hooks: HookConfig | None
     else:
         raise ValueError(f"Unsupported OS: {os_type}")
 
-def os_packages_installer(os_type: str, configs: Iterable[ToolConfig]) -> None:
+def os_packages_installer(
+    os_type: str,
+    configs: Iterable[ToolConfig],
+    on_installed: Callable[[ToolConfig], None] | None = None,
+) -> None:
     flag_install_is_essential_only = os.environ.get("FLAG_INSTALL_IS_ESSENTIAL_ONLY")
 
-    update_repositories(os_type)
-
+    work: list[tuple[ToolConfig, list[PackageConfig], HookConfig]] = []
     for config in configs:
         is_essential = config.get("is_essential", False)
         if flag_install_is_essential_only and not is_essential:
             continue
 
-        logger.info(f"Processing configuration: {config.get('name')}")
         os_config = config.get(os_type)
         if not isinstance(os_config, dict):
-            logger.warning(f"No package configuration found for OS: {os_type}")
-            continue
-
+            os_config = {}
         packages = os_config.get("packages", [])
-        hooks = os_config.get("hook", {})
-
         if not packages:
-            logger.warning(f"No packages to install for OS: {os_type}")
+            logger.warning(f"No packages to install for {config.get('name')} on OS: {os_type}")
+            # Nothing to do on this OS counts as done, or it would force a sync every run.
+            if on_installed:
+                on_installed(config)
             continue
+        work.append((config, packages, os_config.get("hook", {})))
 
+    if not work:
+        logger.info("No OS packages to install; skipping the repository update.")
+        return
+
+    update_repositories(os_type)
+
+    for config, packages, hooks in work:
+        logger.info(f"Processing configuration: {config.get('name')}")
         install_packages(packages, hooks, os_type)
+        if on_installed:
+            on_installed(config)
         logger.info("Package installation completed successfully.")
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
