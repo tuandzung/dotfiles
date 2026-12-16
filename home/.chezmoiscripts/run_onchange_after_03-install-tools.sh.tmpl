@@ -1,14 +1,17 @@
 #!{{ .bash }}
 # @file 03-install-tools.sh
 # @brief Install the tools listed in the pkg_installer tool list
-# @description Runs again whenever a tool entry changes, through the hashes below.
+# @description Runs again whenever a tool entry rendered for this OS changes,
+#   through the hashes below. pkg_installer then installs only the entries
+#   that changed, as recorded in ~/.local/state/pkg_installer/state.json:
+#   delete that file to reinstall everything, or one key to redo one tool.
 . "{{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh" || exit 1
 dybatpho::register_common_handlers
 
 dybatpho::header "Install tools"
 {{- range (joinPath .chezmoi.sourceDir ".chezmoitemplates/pkgs/tools/*" | glob) }}
 {{-   if or (hasSuffix ".yaml" .) (hasSuffix ".yaml.tmpl" .) }}
-# {{ base . }} {{ . | include | sha256sum }}
+# {{ base . }} {{ includeTemplate . $ | sha256sum }}
 {{-   end }}
 {{- end }}
 cd "{{ .chezmoi.homeDir }}/.config/pkg_installer"
