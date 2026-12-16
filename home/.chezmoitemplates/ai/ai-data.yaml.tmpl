@@ -171,7 +171,6 @@ mcp:
     args:
       - "@modelcontextprotocol/server-filesystem@1.0.0"
       - {{ printf "%s/Working/personal" .chezmoi.homeDir | quote }}
-      - {{ printf "%s/Working/community" .chezmoi.homeDir | quote }}
     env: {}
   playwright:
     command: bunx
