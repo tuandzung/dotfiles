@@ -554,3 +554,20 @@ decision() {
   [ "${status}" -eq 0 ]
   [ ! -e "${XDG_STATE_HOME}/claude/agent-routes.jsonl" ]
 }
+
+@test "route-agent: a plugin's subagent passes on its own definition" {
+  route_env
+  run_hook route-agent "$(spawn superpowers:code-reviewer)" gate
+  [ "${status}" -eq 0 ]
+  [ -z "${output}" ]
+}
+
+@test "route-agent: a torn ledger line, before or after the record, keeps the window open" {
+  route_env
+  mkdir -p "${XDG_STATE_HOME}/claude"
+  printf '{"ts":1,"sess\n5\n{"ts":%s,"session":"s1"}\n{"ts":2,"se\n' "$(date +%s)" \
+    > "${XDG_STATE_HOME}/claude/agent-routes.jsonl"
+  run_hook route-agent "$(spawn general-purpose)" gate
+  [ "${status}" -eq 0 ]
+  [ -z "${output}" ]
+}

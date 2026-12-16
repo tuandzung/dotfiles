@@ -11,8 +11,8 @@
 #      model), passes as it is;
 #   2. a subagent type listed in `agent_tiers` of ai-data.yaml.tmpl gets that
 #      tier's model written into the call, over whatever its definition pins;
-#   3. a subagent whose definition in `.claude/agents/` pins a `model` (not
-#      `inherit`) passes;
+#   3. a plugin's subagent (`plugin:agent`) passes, and so does one whose
+#      definition in `.claude/agents/` pins a `model` (not `inherit`);
 #   4. so does any spawn of a session that recorded a laya call in the last
 #      15 minutes;
 #   5. anything else is denied, with the reason telling Claude how to route
@@ -71,6 +71,10 @@ if [[ -n "${model}" ]]; then
   exit 0
 fi
 
+# A plugin's subagent (`plugin:agent`) is defined, and its model chosen, by
+# the plugin, whose files this hook does not resolve.
+# ponytail: trusted as routed; resolve plugin definitions if one is left on inherit.
+[[ "${agent}" != *:* ]] || exit 0
 # A subagent whose definition pins a model (not `inherit`) is routed already.
 if [[ "${agent}" =~ ^[A-Za-z0-9._-]+$ ]]; then
   for def in "${CLAUDE_PROJECT_DIR:-${PWD}}/.claude/agents/${agent}.md" \
@@ -82,9 +86,11 @@ if [[ "${agent}" =~ ^[A-Za-z0-9._-]+$ ]]; then
     break
   done
 fi
+# A laya call of this session in the last 15 minutes. Read line by line, so
+# one torn line in the ledger cannot shut the window for good.
 if [[ -n "${session}" ]] && dybatpho::is file "${ledger}" \
-  && jq -e --arg s "${session}" --argjson since "$((now - 900))" \
-    'select(.session == $s and .ts >= $since)' "${ledger}" &> /dev/null; then
+  && jq -e -Rn --arg s "${session}" --argjson since "$((now - 900))" \
+    'any(inputs | fromjson? | objects; .session == $s and .ts >= $since)' "${ledger}" &> /dev/null; then
   exit 0
 fi
 
