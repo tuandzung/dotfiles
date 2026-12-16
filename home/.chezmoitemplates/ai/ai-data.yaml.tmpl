@@ -135,6 +135,48 @@ mcp:
     args: []
     env:
       HF_HUB_DISABLE_TELEMETRY: "1"
+    # Community servers from the official modelcontextprotocol registry (and
+    # Upstash's context7), pinned. Node servers run via bunx, Python via uvx,
+    # github via docker. An agent missing the launcher is skipped by the hook.
+    # uv (exclude-newer) and bun (minimum-release-age) refuse any release
+    # younger than 7 days, so a pin must be at least that old or the server
+    # never starts; the "MCP pins clear the cooldown" bats test checks it.
+    # readonly marks a server with no side effects or call-to-call state, whose
+    # tools Codex may then call in parallel.
+  sequential-thinking:
+    command: bunx
+    args: ["@modelcontextprotocol/server-sequential-thinking@1.0.0"]
+    env: {}
+  fetch:
+    command: uvx
+    args: ["mcp-server-fetch@2026.10.10"]
+    env: {}
+    readonly: true
+  time:
+    command: uvx
+    args: ["mcp-server-time@2026.10.10"]
+    env: {}
+    readonly: true
+  git:
+    command: uvx
+    args: ["mcp-server-git@2026.10.10"]
+    env: {}
+  context7:
+    command: bunx
+    args: ["@upstash/context7-mcp@4.4.2"]
+    env: {}
+    readonly: true
+  filesystem:
+    command: bunx
+    args:
+      - "@modelcontextprotocol/server-filesystem@1.0.0"
+      - {{ printf "%s/Working/personal" .chezmoi.homeDir | quote }}
+      - {{ printf "%s/Working/community" .chezmoi.homeDir | quote }}
+    env: {}
+  playwright:
+    command: bunx
+    args: ["@playwright/mcp@0.0.83"]
+    env: {}
 
 policy:
   # Harness-enforced versions of the credentials and destructive-commands rules
