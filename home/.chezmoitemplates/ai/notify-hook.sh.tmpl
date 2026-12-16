@@ -1,7 +1,6 @@
 {{- /*
   The desktop notification an agent hook sends, as one sh command line:
-  Claude's Stop/Notification/PermissionRequest hooks (settings.json.tmpl)
-  and dyai's global.hooks for every other agent (dyai/config.yaml.tmpl).
+  Claude's Stop/Notification/PermissionRequest hooks (settings.json.tmpl).
   Called with a dict: title, body, icon, and optionally sound (a freedesktop
   stereo theme name) and then (a command run after the notification).
   Read it with: includeTemplate "ai/notify-hook.sh.tmpl" (dict ...) | trim

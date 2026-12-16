@@ -1,6 +1,6 @@
 {{- /*
   Claude Code settings. The plugin, marketplace and policy data is rendered
-  from the shared dyai partial so this file and ~/.config/dyai/config.yaml
+  from the shared partial ai/ai-data.yaml.tmpl, so both Claude config dirs
   never drift; the hooks and UI scalars below are Claude-specific literals.
 
   The Bash sandbox is what makes the Read deny rules hold for shell commands
@@ -24,7 +24,7 @@
 {{- $d := fromYaml (includeTemplate "ai/ai-data.yaml.tmpl" .) -}}
 {{- $enabled := dict -}}
 {{- range $d.plugins }}{{ $_ := set $enabled . true }}{{ end -}}
-{{- /* Installed but off; a dyai preset turns one on per project. */ -}}
+{{- /* Installed but off; a project turns one on in its own settings. */ -}}
 {{- range $d.optional_plugins }}{{ $_ := set $enabled . false }}{{ end -}}
 {{- range $d.disabled_plugins }}{{ $_ := set $enabled . false }}{{ end -}}
 {{- $raw := `
@@ -236,7 +236,7 @@
   "agentPushNotifEnabled": true
 }
 ` -}}
-{{- /* The desktop notifications, shared with dyai's global.hooks. */ -}}
+{{- /* The desktop notifications, built by ai/notify-hook.sh.tmpl. */ -}}
 {{- $notify := dict
       "@notify-stop@" (dict "title" "Claude" "body" "Task finished!" "icon" "dialog-information" "sound" "complete")
       "@notify-input@" (dict "title" "Claude" "body" "Prompt waiting for your input!" "icon" "dialog-information")

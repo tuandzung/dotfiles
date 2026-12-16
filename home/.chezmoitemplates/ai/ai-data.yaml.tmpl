@@ -66,8 +66,8 @@ plugins:
   - security-guidance@anthropic-plugin-directory
   - claude-security@anthropic-plugin-directory
 # Installed but off globally: each one loads its skills into every session,
-# so these domain plugins are switched on per project by the registry preset
-# that lists them (`dyai use security`, `dyai use database`).
+# so these domain plugins are switched on per project, in that project's
+# `.claude/settings.json` (`enabledPlugins`).
 optional_plugins:
   - secskills-core@secskills-marketplace
   - secskills-defense@secskills-marketplace
@@ -93,9 +93,8 @@ optional_plugins:
   - mcp-server-dev@claude-plugins-official
   - agent-sdk-dev@claude-plugins-official
 
-# Plugins still installed on machines set up before dyai-lsp replaced them,
-# turned off explicitly (`enabledPlugins: false`) so Claude never runs them
-# next to dyai-lsp's servers for the same files. Not uninstalled.
+# Plugins still installed on older machines, turned off explicitly
+# (`enabledPlugins: false`) rather than uninstalled.
 disabled_plugins:
 # Dropped for the context they injected every session and prompt: caveman
 # (overlapped ponytail on brevity), context-mode (routing block, MCP flaky),
@@ -104,8 +103,8 @@ disabled_plugins:
   - context-mode@context-mode
   - episodic-memory@superpowers-marketplace
 
-# Claude's own name for each abstract model tier: dyai's agents.claude.model_tiers
-# and the routing advice of the route-agent hook both render from it.
+# Claude's own name for each abstract model tier: agent_tiers below and the
+# routing advice of the route-agent hook both render from it.
 model_tiers:
   fast: haiku
   standard: sonnet
