@@ -111,6 +111,19 @@ model_tiers:
   standard: sonnet
   strong: opus
 
+# MCP servers registered into every installed agent through its own
+# `mcp add` (run_onchange_after_05-register-mcp.sh, scripts/lib/agent_mcp.sh):
+# no agent's settings file is templated, and servers added by hand under
+# other names are left alone.
+mcp:
+  # laya-mcp shares one loopback laya-serve between every session instead
+  # of loading the checkpoints (~3.4 GB) in each one (scripts/lib/laya_mcp.sh).
+  laya:
+    command: {{ joinPath .chezmoi.homeDir ".local/bin/laya-mcp" | quote }}
+    args: []
+    env:
+      HF_HUB_DISABLE_TELEMETRY: "1"
+
 policy:
   # Harness-enforced versions of the credentials and destructive-commands rules
   # in ai/: a rule here holds even when the prose is lost from context. The rtk

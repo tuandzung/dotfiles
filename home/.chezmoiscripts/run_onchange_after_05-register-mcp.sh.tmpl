@@ -1,0 +1,23 @@
+#!{{ .bash }}
+# @file register-mcp
+# @brief Register the MCP servers of ai-data.yaml.tmpl into every installed agent
+# @description Runs again whenever the rendered map or the list of Claude
+# config dirs below changes. Claude is registered once per config dir: the
+# home one and each decrypted enterprise context that ships a Claude config.
+{{- $d := fromYaml (includeTemplate "ai/ai-data.yaml.tmpl" .) }}
+{{- $dirs := list (joinPath .chezmoi.homeDir ".claude") }}
+{{- range .decryptEnterprise }}
+{{-   if stat (joinPath $.chezmoi.sourceDir "Working/Enterprise" . "private_dot_claude") }}
+{{-     $dirs = append $dirs (joinPath $.chezmoi.homeDir "Working/Enterprise" . ".claude") }}
+{{-   end }}
+{{- end }}
+. "{{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh" --modules json
+dybatpho::register_common_handlers
+. "{{ .chezmoi.sourceDir }}/../scripts/lib/agent_mcp.sh"
+
+servers="$(
+  cat << 'EOF'
+{{ $d.mcp | toJson }}
+EOF
+)"
+agent_mcp::register "${servers}"{{ range $dirs }} {{ . | quote }}{{ end }}
