@@ -1,0 +1,12 @@
+name: tessera
+method: binary
+github:
+  repo: wtfutil/wtf
+  {{- $os := .chezmoi.os }}
+  {{- if eq .chezmoi.os "darwin" }}
+  {{-   $os = "macos" }}
+  {{- end }}
+  release_asset: tessera--%1s--{{ $os }}-{{ .chezmoi.arch }}.tar.gz
+  sha256: tessera_%s_checksums.txt
+archive:
+  - path: tessera
