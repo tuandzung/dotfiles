@@ -25,8 +25,8 @@ function mcp_share::ensure_server {
   shift 3
   "${probe}" 0 && return 0
   local log lock pid_file
-  # Owner only: the backend takes no credentials, so who may reach its
-  # socket or read its log is settled by this directory alone.
+  # Owner only: the lock, pid and log stay private. A backend on a loopback
+  # TCP port is still reachable by every local user; this does not fence it.
   dybatpho::ensure_dir "${state_dir}" 700 > /dev/null
   log="$(dybatpho::path_join "${state_dir}" "serve.log")"
   lock="$(dybatpho::path_join "${state_dir}" "serve.lock")"
