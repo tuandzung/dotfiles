@@ -1,0 +1,28 @@
+{{- if ne .osid "android" }}
+# Laya picks the GPU on its own when torch supports it, so the torch build
+# follows the GPU: CUDA and MPS come with the default wheels, ROCm and CPU from
+# their own index.
+name: laya
+method: shell
+dependencies:
+  - mise
+content: |-
+  args=()
+  {{- if eq .graphicsDriver "NVIDIA" }}
+  # The default wheels are built on CUDA 13, which dropped every GPU below
+  # compute capability 7.5 (Pascal such as the GTX 1060, Volta); cu126 still
+  # runs them. With several GPUs the oldest one decides.
+  cap="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2> /dev/null | sort -V | head -n 1 || true)"
+  older="$(printf '%s\n' "${cap:-7.5}" 7.5 | sort -V | head -n 1)"
+  if [[ "${older}" != 7.5 ]]; then
+    args+=(--index-url https://download.pytorch.org/whl/cu126)
+  fi
+  {{- else if ne .graphicsDriver "MAC" }}
+  args+=(--index-url https://download.pytorch.org/whl/{{ if eq .graphicsDriver "AMD" }}rocm7.2{{ else }}cpu{{ end }})
+  {{- end }}
+  if ((${#args[@]})); then
+    args+=(--extra-index-url https://pypi.org/simple --index-strategy unsafe-best-match)
+  fi
+  # serve: the one laya-serve that laya-mcp shares between agent sessions.
+  mise exec uv -- uv tool install ${args[@]+"${args[@]}"} 'laya[mcp,serve]'
+{{- end }}
