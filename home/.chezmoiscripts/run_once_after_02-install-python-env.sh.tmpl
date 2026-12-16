@@ -1,12 +1,21 @@
-#!{{ lookPath "bash" }}
-set -Eeou pipefail
-source {{ .chezmoi.workingTree }}/scripts/logger.sh
+#!{{ .bash }}
+# @file 02-install-python-env.sh
+# @brief Install uv and the python environment of the pkg_installer
+# @description Runs before the tool install, which needs this environment:
+# uv is fetched with its own installer when it is missing.
+. "{{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh" --modules network || exit 1
+dybatpho::register_common_handlers
 
-_notice "Installing uv"
-if ! command -v uv &> /dev/null; then
-  curl -LsSf https://astral.sh/uv/install.sh | sh
+dybatpho::header "Install python environment"
+if ! dybatpho::is command uv; then
+  dybatpho::progress "Installing uv"
+  installer=""
+  dybatpho::create_temp installer ".sh"
+  dybatpho::curl_timeout https://astral.sh/uv/install.sh "${installer}" 10 120
+  # dyshellint disable=BSG160 astral publishes no checksum for its moving install script
+  sh "${installer}"
 fi
-
-cd {{ .chezmoi.homeDir }}/.config/pkg_installer
-_notice "Initializing python environment"
-uv venv && uv sync
+cd "{{ .chezmoi.homeDir }}/.config/pkg_installer"
+# `uv sync` creates the venv when it is missing; `uv venv` fails on a second run.
+uv sync
+dybatpho::success "Installed python environment"
