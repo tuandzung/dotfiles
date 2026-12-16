@@ -4,6 +4,10 @@
 # @description Runs again whenever the rendered map or the list of Claude
 # config dirs below changes. Claude is registered once per config dir: the
 # home one and each decrypted enterprise context that ships a Claude config.
+# Installed agents, so one installed later is registered on the next apply:
+# claude={{ lookPath "claude" }}
+# gemini={{ lookPath "gemini" }}
+# codex={{ lookPath "codex" }}
 {{- $d := fromYaml (includeTemplate "ai/ai-data.yaml.tmpl" .) }}
 {{- $dirs := list (joinPath .chezmoi.homeDir ".claude") }}
 {{- range .decryptEnterprise }}

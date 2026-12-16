@@ -22,7 +22,7 @@ setup() {
     cat > "${STUB_DIR}/bin/${agent}" << 'EOF'
 #!/usr/bin/env bash
 agent="${0##*/}"
-[[ "${agent}" == claude ]] && agent+="@${CLAUDE_CONFIG_DIR##*/}"
+[[ "${agent}" == claude ]] && agent+="@$(basename "${CLAUDE_CONFIG_DIR-unset}")"
 echo "${agent} $*" >> "${STUB_DIR}/calls.log"
 agent="${0##*/}"
 [[ "$2" == add && -f "${STUB_DIR}/${agent}.rc" ]] && exit "$(< "${STUB_DIR}/${agent}.rc")"
@@ -102,4 +102,17 @@ c" ]
   run agent_mcp::register 'nope' "${STUB_DIR}/c1"
   [ "${status}" -eq 1 ]
   [ ! -e "${STUB_DIR}/calls.log" ]
+}
+
+@test "the home config dir is registered with CLAUDE_CONFIG_DIR unset, whatever the shell exports" {
+  rm "${STUB_DIR}/bin/gemini" "${STUB_DIR}/bin/codex"
+  export HOME="${STUB_DIR}/home"
+  mkdir -p "${HOME}/.claude"
+  export CLAUDE_CONFIG_DIR="${STUB_DIR}/c2"
+  run agent_mcp::register "${SERVERS}" "${HOME}/.claude" "${STUB_DIR}/c1"
+  [ "${status}" -eq 0 ]
+  [ "$(calls | cut -d' ' -f1-3 | sort -u)" = "claude@c1 mcp add
+claude@c1 mcp remove
+claude@unset mcp add
+claude@unset mcp remove" ]
 }

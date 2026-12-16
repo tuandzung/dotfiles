@@ -72,10 +72,16 @@ function agent_mcp::claude {
   local -a flags=()
   local pair
   for pair in ${mcp_env[@]+"${mcp_env[@]}"}; do flags+=(-e "${pair}"); done
+  # The home Claude runs with CLAUDE_CONFIG_DIR unset and keeps its user
+  # scope in ~/.claude.json; set to ~/.claude, it would write
+  # ~/.claude/.claude.json, which that Claude never reads. Unset it rather
+  # than leave it: apply may run from a shell that exports another context's.
+  local -a run=(env CLAUDE_CONFIG_DIR="${dir}")
+  [[ "${dir%/}" != "${HOME}/.claude" ]] || run=(env -u CLAUDE_CONFIG_DIR)
   # `add` refuses a name that exists, and `remove` fails on one that does not.
-  CLAUDE_CONFIG_DIR="${dir}" claude mcp remove "${name}" -s user &> /dev/null || true
+  "${run[@]}" claude mcp remove "${name}" -s user &> /dev/null || true
   # The name goes before -e, whose variadic value would swallow it.
-  if ! CLAUDE_CONFIG_DIR="${dir}" claude mcp add -s user "${name}" ${flags[@]+"${flags[@]}"} \
+  if ! "${run[@]}" claude mcp add -s user "${name}" ${flags[@]+"${flags[@]}"} \
     -- "${mcp_command[@]}" > /dev/null; then
     dybatpho::warn "Claude (${dir}) did not take MCP server ${name}"
     return 1
