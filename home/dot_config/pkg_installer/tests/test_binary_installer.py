@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import logging
 from base64 import b64encode
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
+import requests
 
 import executable_binary_installer as installer
 import state
@@ -68,7 +70,7 @@ def tool(name: str, provider: str = "github") -> dict:
 def run(
     env: SimpleNamespace, session: FakeSession, tools: list[dict], recorded: dict, installed: list
 ) -> None:
-    env.monkeypatch.setattr(installer, "requests", SimpleNamespace(Session=lambda: session))
+    env.monkeypatch.setattr(installer, "requests", SimpleNamespace(Session=lambda: session, RequestException=requests.RequestException))
     installer.binaries_installer(
         tools,
         ctx=env.ctx,
@@ -127,3 +129,56 @@ def test_github_auth_header_cases() -> None:
     assert installer._make_github_auth_header(None, dummy) == {"Authorization": f"Bearer {dummy}"}
     assert installer._make_github_auth_header("user", None) == {}
     assert installer._make_github_auth_header(None, None) == {}
+
+
+def test_429_is_a_rate_limit(env: SimpleNamespace) -> None:
+    fd, bat = tool("fd"), tool("bat")
+    session = FakeSession({"o/fd": (429, ""), "o/bat": (200, "v1")})
+    installed: list = []
+
+    run(env, session, [fd, bat], {}, installed)
+
+    assert not any("o/bat" in url for url in session.urls)
+    assert installed == []
+
+
+def test_gitlab_rate_limit_leaves_github_working(env: SimpleNamespace) -> None:
+    gl1, gl2, fd = tool("gl1", "gitlab"), tool("gl2", "gitlab"), tool("fd")
+    session = FakeSession({"o%2Fgl1": (429, ""), "o%2Fgl2": (200, "v1"), "o/fd": (200, "v2")})
+    installed: list = []
+
+    run(env, session, [gl1, gl2, fd], {}, installed)
+
+    assert not any("o%2Fgl2" in url for url in session.urls)
+    assert installed == [("fd", "v2")]
+
+
+def test_rate_limit_warns_once_and_names_token(env: SimpleNamespace, caplog: pytest.LogCaptureFixture) -> None:
+    tools = [tool("fd"), tool("bat"), tool("rg")]
+
+    with caplog.at_level(logging.INFO):
+        run(env, FakeSession({"o/fd": (403, "")}), tools, {}, [])
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert "GITHUB_TOKEN" in warnings[0]
+    infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert "bat: skipped, github is rate-limited" in infos
+
+
+def test_broken_tool_entry_is_not_a_failed_lookup(env: SimpleNamespace) -> None:
+    broken = {"name": "fd", "method": "binary", "github": {"release_asset": "fd"}}  # no repo
+
+    with pytest.raises(KeyError):
+        run(env, FakeSession({}), [broken], {}, [])
+
+
+def test_changed_entry_reinstalls_at_same_tag(env: SimpleNamespace) -> None:
+    fd = tool("fd")
+    recorded = {"fd": {"entry": "stale", "version": "v2"}}
+    installed: list = []
+
+    run(env, FakeSession({"o/fd": (200, "v2")}), [fd], recorded, installed)
+
+    assert env.downloads == ["fd"]
+    assert installed == [("fd", "v2")]

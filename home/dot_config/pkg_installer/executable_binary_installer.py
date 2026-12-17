@@ -444,6 +444,7 @@ def binaries_installer(
                 download_version = source.get("version")
                 if download_version in (None, "latest"):
                     if provider in rate_limited:
+                        logger.info(f"{name}: skipped, {provider} is rate-limited")
                         continue
                     try:
                         if provider == "github":
@@ -459,7 +460,7 @@ def binaries_installer(
                         hint = " Set GITHUB_TOKEN to raise the limit." if provider == "github" else ""
                         logger.warning(f"{exc}; skipping floating version checks for the rest of the run.{hint}")
                         continue
-                    except Exception as exc:
+                    except (requests.RequestException, RuntimeError, ValueError) as exc:
                         logger.warning(f"Could not look up the latest release of {name}: {exc}; keeping it")
                         continue
                 else:
