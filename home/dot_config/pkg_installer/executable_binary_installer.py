@@ -269,23 +269,10 @@ def _make_executable(path: Path) -> None:
     path.chmod(path.stat().st_mode | 0o111)
 
 
-def _resolve_archive_location(location: str | None, version: str, install_dir: Path) -> Path:
+def _resolve_location(location: str | None, version: str, install_dir: Path) -> Path:
     if not location:
         return install_dir
-
-    resolved = handle_version_tags(location, version)
-    resolved = os.path.expandvars(resolved)
-    return Path(resolved).expanduser()
-
-
-def _resolve_tool_location(tool: Tool, version: str, install_dir: Path) -> Path:
-    location = tool.get("location")
-    if not location:
-        return install_dir
-
-    resolved = handle_version_tags(location, version)
-    resolved = os.path.expandvars(resolved)
-    return Path(resolved).expanduser()
+    return Path(os.path.expandvars(handle_version_tags(location, version))).expanduser()
 
 
 def _ensure_destination_under_location(dest_path: Path, location: Path) -> None:
@@ -334,7 +321,7 @@ def _install_archive_entry(
     if strip_components < 0:
         raise RuntimeError(f"Archive strip must be non-negative for {path_pattern}")
 
-    location = _resolve_archive_location(entry.get("location"), version, install_dir)
+    location = _resolve_location(entry.get("location"), version, install_dir)
     make_executable = location.resolve(strict=False) == install_dir.resolve(strict=False)
 
     # Directories are expanded to every file beneath them, keeping their relative layout.
@@ -445,23 +432,19 @@ def _build_release_download_url(
 def _find_expected_sha256(checksum_path: Path, release_asset: str) -> str:
     digest_pattern = re.compile(r"^[0-9a-fA-F]{64}$")
     for line in checksum_path.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if not stripped:
+        parts = line.strip().split(maxsplit=1)
+        if not parts:
             continue
 
-        parts = stripped.split(maxsplit=1)
         if len(parts) == 1:
+            # A bare digest only counts in the asset's own `<asset>.sha256` file.
             digest = parts[0]
             if checksum_path.name != f"{release_asset}.sha256":
                 continue
-            if not digest_pattern.fullmatch(digest):
-                raise RuntimeError(f"Malformed SHA256 digest for {release_asset}: {digest}")
-            return digest.lower()
-
-        digest, filename = parts
-        filename = filename.lstrip("*")
-        if Path(filename).name != release_asset:
-            continue
+        else:
+            digest, filename = parts
+            if Path(filename.lstrip("*")).name != release_asset:
+                continue
 
         if not digest_pattern.fullmatch(digest):
             raise RuntimeError(f"Malformed SHA256 digest for {release_asset}: {digest}")
@@ -575,7 +558,7 @@ def binaries_installer(
                     continue
                 version = release_tag.removeprefix("v")
 
-                tool_location = _resolve_tool_location(tool, version, ctx.install_dir)
+                tool_location = _resolve_location(tool.get("location"), version, ctx.install_dir)
                 os.environ["INSTALL_LOCATION"] = str(tool_location)
                 dest_path = tool_location / name
                 if flag_install_not_exists_only and dest_path.is_file():
