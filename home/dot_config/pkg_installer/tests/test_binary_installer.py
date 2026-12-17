@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import logging
 from base64 import b64encode
 from types import SimpleNamespace
@@ -29,12 +30,18 @@ class FakeSession:
     def __exit__(self, *_exc: object) -> None:
         return None
 
+    def get_redirect_target(self, _response: object) -> None:
+        return None
+
     def get(self, url: str, **_kwargs: object) -> SimpleNamespace:
         self.urls.append(url)
         status, tag = next(v for k, v in self.answers.items() if k in url)
         body = {"tag_name": tag}
         return SimpleNamespace(
-            status_code=status, headers=self.headers, json=lambda: [body] if "/api/v4/" in url else body
+            status_code=status,
+            headers=self.headers,
+            close=lambda: None,
+            json=lambda: [body] if "/api/v4/" in url else body,
         )
 
 
@@ -290,3 +297,114 @@ def test_cli_without_update_ignores_install_state(env: SimpleNamespace, tmp_path
     assert installer.main(["binary_installer.py", "-t", "fd"]) == 0
 
     assert env.downloads == ["fd"]
+
+
+class _HopAdapter(requests.adapters.BaseAdapter):
+    """Serves scripted redirects, then a 200, and records every request it sees."""
+
+    def __init__(self, locations: list[str]) -> None:
+        super().__init__()
+        self.locations = locations
+        self.hops: list[tuple[str, dict[str, str]]] = []
+
+    def send(self, request: requests.PreparedRequest, **_kw: object) -> requests.Response:
+        assert request.url is not None
+        self.hops.append((request.url, dict(request.headers)))
+        response = requests.Response()
+        response.request = request
+        response.url = request.url
+        response.connection = self
+        if len(self.hops) <= len(self.locations):
+            response.status_code = 302
+            response.headers["Location"] = self.locations[len(self.hops) - 1]
+            response.raw = io.BytesIO(b"")
+        else:
+            response.status_code = 200
+            response.raw = io.BytesIO(b"bin")
+        return response
+
+    def close(self) -> None:
+        pass
+
+
+GITLAB_URL = "https://gitlab.com/o/glab/-/releases/v1/downloads/glab.tar.gz"
+GITLAB_TOKEN = {"PRIVATE-TOKEN": "dummy-token"}  # not a real token
+GITHUB_URL = "https://github.com/o/fd/releases/download/v1/fd.tar.gz"
+GITHUB_TOKEN = {"Authorization": "Bearer dummy"}  # not a real token
+
+
+@pytest.mark.parametrize(
+    ("start", "token", "locations", "kept"),
+    [
+        pytest.param(GITLAB_URL, GITLAB_TOKEN, ["https://cdn.example.net/x"], [False], id="cross-host"),
+        pytest.param(GITLAB_URL, GITLAB_TOKEN, ["/other/x"], [True], id="relative"),
+        pytest.param(GITLAB_URL, GITLAB_TOKEN, ["//evil.example/x"], [False], id="protocol-relative"),
+        pytest.param(GITLAB_URL, GITLAB_TOKEN, ["http://gitlab.com/x"], [False], id="https-to-http"),
+        pytest.param(
+            GITLAB_URL,
+            GITLAB_TOKEN,
+            ["https://cdn.example.net/x", "https://gitlab.com/y"],
+            [False, False],
+            id="away-and-back",
+        ),
+        pytest.param(
+            GITHUB_URL,
+            GITHUB_TOKEN,
+            ["https://objects.githubusercontent.com/x"],
+            [False],
+            id="github-authorization",
+        ),
+    ],
+)
+def test_download_drops_token_after_leaving_origin(
+    tmp_path: Path, start: str, token: dict[str, str], locations: list[str], kept: list[bool]
+) -> None:
+    adapter = _HopAdapter(locations)
+    session = requests.Session()
+    session.trust_env = False  # ignore ~/.netrc and proxy env so only the scripted headers are seen
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+
+    installer._download_asset(session, start, "asset.bin", headers=dict(token), destination_dir=tmp_path)
+
+    ((name, value),) = token.items()
+    assert len(adapter.hops) == len(locations) + 1
+    assert adapter.hops[0][1][name] == value
+    assert [hop[1].get(name) == value for hop in adapter.hops[1:]] == kept
+    assert (tmp_path / "asset.bin").read_bytes() == b"bin"
+
+
+@pytest.mark.parametrize(
+    ("location", "kept"),
+    [
+        pytest.param("https://other.example/api/x", False, id="cross-host"),
+        pytest.param("/redirected/api", True, id="relative"),
+    ],
+)
+def test_gitlab_lookup_drops_token_after_leaving_origin(location: str, kept: bool) -> None:
+    adapter = _HopAdapter([location])
+    adapter_json = b'[{"tag_name": "v1"}]'
+    send = adapter.send
+
+    def send_json(request: requests.PreparedRequest, **kw: object) -> requests.Response:
+        response = send(request, **kw)
+        if response.status_code == 200:
+            response.raw = io.BytesIO(adapter_json)
+        return response
+
+    adapter.send = send_json  # type: ignore[method-assign]
+    session = requests.Session()
+    session.trust_env = False  # ignore ~/.netrc and proxy env so only the scripted headers are seen
+    session.mount("https://", adapter)
+
+    gitlab_tool = {"gitlab": {"repo": "o/glab", "host": "https://gitlab.example"}}
+    tag = installer._get_latest_release_tag_from_gitlab_api(
+        session, gitlab_tool, "dummy-token"
+    )  # not a real token
+
+    assert tag == "v1"
+    first, second = adapter.hops
+    assert first[1]["PRIVATE-TOKEN"] == "dummy-token"
+    assert ("PRIVATE-TOKEN" in second[1]) is kept
+    assert first[0].count("per_page=1") == 1
+    assert "?" not in second[0]  # params ride on the first hop only

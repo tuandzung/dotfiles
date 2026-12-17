@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlencode, urljoin, urlsplit
 
 import state
 from logger import logger
@@ -130,12 +130,36 @@ def _is_rate_limited(response: Any) -> bool:
     )
 
 
+def _get_same_origin(
+    session: requests.Session, url: str, headers: Mapping[str, str], **kwargs: Any
+) -> requests.Response:
+    """
+    GET `url`, sending `headers` only to its own (scheme, host).
+
+    Redirects are followed by hand: requests strips only Authorization on a host
+    change, so a custom header like GitLab's PRIVATE-TOKEN would reach the CDN.
+    Once a hop leaves the original origin, no later hop gets the headers again.
+    """
+    origin = urlsplit(url)[:2]
+    response = session.get(url, headers=headers, allow_redirects=False, **kwargs)
+    for _ in range(30):  # requests' own redirect limit
+        location = session.get_redirect_target(response)
+        if location is None:
+            break
+        response.close()
+        url = urljoin(url, location)
+        if urlsplit(url)[:2] != origin:
+            headers = {}
+        response = session.get(url, headers=headers, allow_redirects=False, **kwargs)
+    return response
+
+
 def _get_latest_release_tag_from_github_api(
     session: requests.Session, tool: Tool, github_auth_header: Mapping[str, str]
 ) -> str:
     repo = tool["github"]["repo"]
     github_api_url = f"https://api.github.com/repos/{repo}/releases/latest"
-    response = session.get(github_api_url, headers=github_auth_header)
+    response = _get_same_origin(session, github_api_url, github_auth_header)
     if _is_rate_limited(response):
         raise RateLimitError("GitHub rate limit reached")
     if response.status_code != 200:
@@ -153,9 +177,9 @@ def _get_latest_release_tag_from_gitlab_api(
     repo = gitlab["repo"]
     host = gitlab.get("host", "https://gitlab.com").rstrip("/")
 
-    releases_url = f"{host}/api/v4/projects/{quote_plus(repo, safe='')}/releases"
-    params = {"per_page": 1, "order_by": "released_at", "sort": "desc"}
-    response = session.get(releases_url, headers=_gitlab_headers(gitlab_token), params=params)
+    params = urlencode({"per_page": 1, "order_by": "released_at", "sort": "desc"})
+    releases_url = f"{host}/api/v4/projects/{quote_plus(repo, safe='')}/releases?{params}"
+    response = _get_same_origin(session, releases_url, _gitlab_headers(gitlab_token))
     if _is_rate_limited(response):
         raise RateLimitError("GitLab rate limit reached")
     if response.status_code != 200:
@@ -329,7 +353,7 @@ def _download_asset(
 
     asset_path = destination_dir / release_asset
     logger.info(f"Downloading {release_asset}...")
-    response = session.get(asset_url, headers=headers, stream=True)
+    response = _get_same_origin(session, asset_url, headers, stream=True)
     if response.status_code != 200:
         raise RuntimeError(f"Failed to download {release_asset}: {response.status_code}")
 
