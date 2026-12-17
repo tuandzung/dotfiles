@@ -241,3 +241,13 @@ def test_install_failure_does_not_stop_next_tool(
     assert recorded == {"fd": {"entry": "old", "version": "v0"}}
     assert failed == ["fd"]
     assert any("fd" in r.getMessage() and "boom" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(("failed", "code"), [(["fd"], 1), ([], 0)])
+def test_cli_exit_code_follows_failures(env: SimpleNamespace, failed: list[str], code: int) -> None:
+    env.monkeypatch.setattr(installer, "requests", object())
+    env.monkeypatch.setattr(installer, "_build_context", lambda: env.ctx)
+    env.monkeypatch.setattr(installer, "load_all_tools", lambda: [tool("fd")])
+    env.monkeypatch.setattr(installer, "binaries_installer", lambda *_a, **_k: failed)
+
+    assert installer.main(["binary_installer.py", "-t", "fd"]) == code

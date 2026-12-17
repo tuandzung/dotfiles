@@ -649,8 +649,10 @@ def main(argv: list[str]) -> int:
             logger.warning(f'No tool with method: "binary" found with name: "{tool_name or ""}"')
             return 0
 
-        binaries_installer(binary_tools, ctx=ctx)
-        return 0
+        failed = binaries_installer(binary_tools, ctx=ctx)
+        if failed:
+            logger.error(f"Not installed: {', '.join(failed)}")
+        return 1 if failed else 0
     except Exception as exc:
         logger.error(str(exc))
         return 1
