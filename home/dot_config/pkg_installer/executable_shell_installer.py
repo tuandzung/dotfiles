@@ -1,16 +1,15 @@
 from __future__ import annotations
 
-import argparse
 import os
 import shlex
 import subprocess
 import sys
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
 from logger import logger
-from utils import get_os_info, load_all_tools
+from utils import get_os_info, load_all_tools, select_tools, tool_arg_parser
 
 
 class ShellTool(TypedDict, total=False):
@@ -36,12 +35,6 @@ def run_shell_command(command: str) -> None:
         subprocess.run(["bash", "-c", script], check=True)
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(f"Failed to run command: {exc}") from exc
-
-
-def _iter_shell_tools(all_tools: Iterable[ShellTool]) -> Iterator[ShellTool]:
-    for tool in all_tools:
-        if tool and tool.get("method") == "shell":
-            yield tool
 
 
 def _find_dependencies(dependency_names: Iterable[str]) -> list[ShellTool]:
@@ -99,40 +92,14 @@ def shell_installer(
             on_installed(pkg)
 
 
-def _parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog=Path(argv[0]).name)
-    parser.add_argument(
-        "-e",
-        "--essential-only",
-        action="store_true",
-        help="Install only tools marked as essential",
-    )
-    parser.add_argument(
-        "-t",
-        "--tool",
-        dest="tool",
-        default=None,
-        help="Install only one specific tool",
-    )
-    parser.add_argument("tool_positional", nargs="?", default=None)
-    return parser.parse_args(argv[1:])
-
-
 def main(argv: list[str]) -> int:
     try:
-        args = _parse_args(argv)
+        args = tool_arg_parser(argv[0]).parse_args(argv[1:])
         if args.essential_only:
             os.environ["FLAG_INSTALL_IS_ESSENTIAL_ONLY"] = "true"
 
-        all_tools = load_all_tools()
-        tools = list(_iter_shell_tools(all_tools))
-
-        tool_name = args.tool or args.tool_positional
-        if tool_name:
-            tools = [tool for tool in tools if tool.get("name") == tool_name]
-
+        tools = select_tools(load_all_tools(), "shell", args)
         if not tools:
-            logger.warning(f'No tool with method: "shell" found with name: "{tool_name or ""}"')
             return 0
 
         shell_installer(tools)

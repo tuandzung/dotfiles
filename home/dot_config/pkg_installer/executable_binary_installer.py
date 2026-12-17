@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 from base64 import b64encode
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
@@ -18,7 +18,7 @@ from urllib.parse import quote_plus, urlencode, urljoin, urlsplit
 
 import state
 from logger import logger
-from utils import handle_version_tags, load_all_tools, run_hook
+from utils import handle_version_tags, load_all_tools, run_hook, select_tools, tool_arg_parser
 
 try:
     import patoolib  # type: ignore
@@ -479,12 +479,6 @@ def _select_source(tool: Tool) -> tuple[Provider, Mapping[str, Any]]:
     raise KeyError("No supported source defined (github/gitlab)")
 
 
-def _iter_binary_tools(all_tools: Iterable[Tool]) -> Iterator[Tool]:
-    for tool in all_tools:
-        if tool and tool.get("method") == "binary":
-            yield tool
-
-
 def _latest_release_tag(
     session: requests.Session, provider: Provider, tool: Tool, ctx: InstallerContext
 ) -> str:
@@ -678,25 +672,12 @@ def cleanup() -> None:
 
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog=Path(argv[0]).name)
+    parser = tool_arg_parser(argv[0])
     parser.add_argument(
         "-n",
         "--not-exists-only",
         action="store_true",
         help="Install only tools that are not already installed",
-    )
-    parser.add_argument(
-        "-e",
-        "--essential-only",
-        action="store_true",
-        help="Install only tools marked as essential",
-    )
-    parser.add_argument(
-        "-t",
-        "--tool",
-        dest="tool",
-        default=None,
-        help="Install only one specific tool",
     )
     parser.add_argument(
         "-d",
@@ -710,7 +691,6 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="Use the install state: skip a tool already at its latest release, record what installs",
     )
-    parser.add_argument("tool_positional", nargs="?", default=None)
     return parser.parse_args(argv[1:])
 
 
@@ -729,14 +709,8 @@ def main(argv: list[str]) -> int:
     ctx = _build_context()
     try:
         all_tools = load_all_tools()
-        binary_tools = list(_iter_binary_tools(all_tools))
-
-        tool_name = args.tool or args.tool_positional
-        if tool_name:
-            binary_tools = [tool for tool in binary_tools if tool.get("name") == tool_name]
-
+        binary_tools = select_tools(all_tools, "binary", args)
         if not binary_tools:
-            logger.warning(f'No tool with method: "binary" found with name: "{tool_name or ""}"')
             return 0
 
         if args.update:

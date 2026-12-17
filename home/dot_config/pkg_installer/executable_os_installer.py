@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import os
 import platform
 import re
@@ -12,7 +11,7 @@ from pathlib import Path
 from typing import NotRequired, TypedDict
 
 from logger import logger
-from utils import get_os_info, load_all_tools, run_hook
+from utils import get_os_info, load_all_tools, run_hook, select_tools, tool_arg_parser
 
 
 class HookConfig(TypedDict, total=False):
@@ -497,40 +496,14 @@ def os_packages_installer(
         logger.info("Package installation completed successfully.")
 
 
-def _parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog=Path(argv[0]).name)
-    parser.add_argument(
-        "-e",
-        "--essential-only",
-        action="store_true",
-        help="Install only tools marked as essential",
-    )
-    parser.add_argument(
-        "-t",
-        "--tool",
-        dest="tool",
-        default=None,
-        help="Install only one specific tool",
-    )
-    parser.add_argument("tool_positional", nargs="?", default=None)
-    return parser.parse_args(argv[1:])
-
-
 def main(argv: list[str], *, detected_os: str) -> int:
     try:
-        args = _parse_args(argv)
+        args = tool_arg_parser(argv[0]).parse_args(argv[1:])
         if args.essential_only:
             os.environ["FLAG_INSTALL_IS_ESSENTIAL_ONLY"] = "true"
 
-        all_tools: list[ToolConfig] = load_all_tools()
-        tools = [tool for tool in all_tools if tool and tool.get("method") == "os"]
-
-        tool_name = args.tool or args.tool_positional
-        if tool_name:
-            tools = [tool for tool in tools if tool.get("name") == tool_name]
-
+        tools = select_tools(load_all_tools(), "os", args)
         if not tools:
-            logger.warning(f'No tool with method: "os" found with name: "{tool_name or ""}"')
             return 0
 
         os_packages_installer(detected_os, tools)
