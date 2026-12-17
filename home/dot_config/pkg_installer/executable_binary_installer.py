@@ -121,7 +121,7 @@ def _cleanup_temp_dir(temp_dir: Path) -> None:
     shutil.rmtree(temp_dir, ignore_errors=True)
 
 def _is_rate_limited(response: Any) -> bool:
-    """A 429 is a rate limit; a 403 only when it says so (no quota left, or Retry-After)."""
+    """Tell whether a response is a rate limit: any 429, or a 403 saying no quota left or Retry-After."""
     if response.status_code == 429:
         return True
     headers = response.headers
