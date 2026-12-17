@@ -5,6 +5,7 @@ import hashlib
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 from base64 import b64encode
@@ -313,7 +314,7 @@ def _extract_and_install_archive(
             install_dir=install_dir,
         )
     except patoolib.util.PatoolError as e:
-        logger.error(f"Failed to extract {release_asset}: {e}")
+        raise RuntimeError(f"Failed to extract {release_asset}: {e}") from e
 
 def _download_asset(
     session: requests.Session,
@@ -421,9 +422,12 @@ def binaries_installer(
     ctx: InstallerContext | None = None,
     on_installed: Callable[..., None] | None = None,
     install_state: Mapping[str, Mapping[str, str]] | None = None,
-) -> None:
+) -> list[str]:
     """
     Install binary tools; on_installed gets (tool, release_tag).
+
+    Returns the names of tools that failed a lookup or an install, or were skipped
+    because their provider is rate-limited. One failing tool does not stop the rest.
 
     A tool whose entry hash and latest release tag both match install_state is
     skipped. A failed latest-tag lookup leaves the tool and its state untouched;
@@ -434,6 +438,7 @@ def binaries_installer(
 
     install_state = install_state or {}
     rate_limited: set[str] = set()
+    failed: list[str] = []
     own_ctx = ctx is None
     ctx = _build_context() if ctx is None else ctx
     try:
@@ -455,6 +460,7 @@ def binaries_installer(
                 if download_version in (None, "latest"):
                     if provider in rate_limited:
                         logger.info(f"{name}: skipped, {provider} is rate-limited")
+                        failed.append(name)
                         continue
                     try:
                         if provider == "github":
@@ -469,9 +475,11 @@ def binaries_installer(
                         rate_limited.add(provider)
                         hint = " Set GITHUB_TOKEN to raise the limit." if provider == "github" else ""
                         logger.warning(f"{exc}; skipping floating version checks for the rest of the run.{hint}")
+                        failed.append(name)
                         continue
                     except (requests.RequestException, RuntimeError, ValueError) as exc:
                         logger.warning(f"Could not look up the latest release of {name}: {exc}; keeping it")
+                        failed.append(name)
                         continue
                 else:
                     release_tag = str(download_version)
@@ -488,56 +496,67 @@ def binaries_installer(
                     logger.info(f"{name} is already installed, skipping...")
                     continue
 
-                release_asset = handle_version_tags(source["release_asset"], version)
-                asset_url = _build_release_download_url(provider, source, release_tag, release_asset)
+                try:
+                    release_asset = handle_version_tags(source["release_asset"], version)
+                    asset_url = _build_release_download_url(provider, source, release_tag, release_asset)
 
-                if provider == "github":
-                    download_headers = ctx.github_auth_header
-                else:
-                    download_headers = _gitlab_headers(ctx.gitlab_token)
+                    if provider == "github":
+                        download_headers = ctx.github_auth_header
+                    else:
+                        download_headers = _gitlab_headers(ctx.gitlab_token)
 
-                asset_path = _download_asset(
-                    session,
-                    asset_url,
-                    release_asset,
-                    headers=download_headers,
-                    destination_dir=ctx.temp_dir,
-                )
-
-                checksum_asset = source.get("sha256")
-                if checksum_asset:
-                    checksum_asset = handle_version_tags(str(checksum_asset), version)
-                    checksum_url = _build_release_download_url(provider, source, release_tag, checksum_asset)
-                    checksum_path = _download_asset(
+                    asset_path = _download_asset(
                         session,
-                        checksum_url,
-                        checksum_asset,
+                        asset_url,
+                        release_asset,
                         headers=download_headers,
                         destination_dir=ctx.temp_dir,
                     )
-                    _verify_sha256(asset_path, checksum_path, release_asset)
 
-                os.environ["RELEASE_ASSET"] = release_asset
+                    checksum_asset = source.get("sha256")
+                    if checksum_asset:
+                        checksum_asset = handle_version_tags(str(checksum_asset), version)
+                        checksum_url = _build_release_download_url(provider, source, release_tag, checksum_asset)
+                        checksum_path = _download_asset(
+                            session,
+                            checksum_url,
+                            checksum_asset,
+                            headers=download_headers,
+                            destination_dir=ctx.temp_dir,
+                        )
+                        _verify_sha256(asset_path, checksum_path, release_asset)
 
-                archive = tool.get("archive", {})
-                if not archive:
-                    _ensure_destination_under_location(dest_path, tool_location)
-                    _move_installed_file(asset_path, dest_path, make_executable=True)
-                else:
-                    _with_hooks(_extract_and_install_archive, tool, version)(
-                        tool,
-                        release_tag,
-                        release_asset,
-                        asset_path,
-                        temp_dir=ctx.temp_dir,
-                        install_dir=ctx.install_dir,
-                    )
-                    logger.info(f"Successfully extracted and installed {release_asset}\n")
-                if on_installed:
-                    on_installed(tool, release_tag)
+                    os.environ["RELEASE_ASSET"] = release_asset
+
+                    archive = tool.get("archive", {})
+                    if not archive:
+                        _ensure_destination_under_location(dest_path, tool_location)
+                        _move_installed_file(asset_path, dest_path, make_executable=True)
+                    else:
+                        _with_hooks(_extract_and_install_archive, tool, version)(
+                            tool,
+                            release_tag,
+                            release_asset,
+                            asset_path,
+                            temp_dir=ctx.temp_dir,
+                            install_dir=ctx.install_dir,
+                        )
+                        logger.info(f"Successfully extracted and installed {release_asset}\n")
+                    if on_installed:
+                        on_installed(tool, release_tag)
+                except (
+                    requests.RequestException,
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                    subprocess.CalledProcessError,
+                ) as exc:
+                    logger.error(f"Failed to install {name}: {exc}")
+                    failed.append(name)
     finally:
         if own_ctx:
             _cleanup_temp_dir(ctx.temp_dir)
+    return failed
 
 def _build_context() -> InstallerContext:
     global _LAST_TEMP_DIR

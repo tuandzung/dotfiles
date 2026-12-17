@@ -72,13 +72,13 @@ def tool(name: str, provider: str = "github") -> dict:
 
 def run(
     env: SimpleNamespace, session: FakeSession, tools: list[dict], recorded: dict, installed: list
-) -> None:
+) -> list[str]:
     env.monkeypatch.setattr(
         installer,
         "requests",
         SimpleNamespace(Session=lambda: session, RequestException=requests.RequestException),
     )
-    installer.binaries_installer(
+    return installer.binaries_installer(
         tools,
         ctx=env.ctx,
         on_installed=lambda t, v=None: installed.append((t["name"], v)),
@@ -215,3 +215,29 @@ def test_bare_403_warns_for_that_tool_only(env: SimpleNamespace, caplog: pytest.
     assert installed == [("bat", "v1")]
     assert [r.getMessage() for r in caplog.records if "fd" in r.getMessage()]
     assert not any("rate limit" in r.getMessage() for r in caplog.records)
+
+
+def test_install_failure_does_not_stop_next_tool(
+    env: SimpleNamespace, caplog: pytest.LogCaptureFixture
+) -> None:
+    fd, bat = tool("fd"), tool("bat")
+    ok_download = installer._download_asset
+
+    def flaky(session: object, url: str, asset: str, **kw: object) -> Path:
+        if asset == "fd":
+            raise RuntimeError("boom")
+        return ok_download(session, url, asset, **kw)
+
+    env.monkeypatch.setattr(installer, "_download_asset", flaky)
+    recorded = {"fd": {"entry": "old", "version": "v0"}}
+    installed: list = []
+
+    with caplog.at_level(logging.ERROR):
+        failed = run(
+            env, FakeSession({"o/fd": (200, "v2"), "o/bat": (200, "v3")}), [fd, bat], recorded, installed
+        )
+
+    assert installed == [("bat", "v3")]
+    assert recorded == {"fd": {"entry": "old", "version": "v0"}}
+    assert failed == ["fd"]
+    assert any("fd" in r.getMessage() and "boom" in r.getMessage() for r in caplog.records)
