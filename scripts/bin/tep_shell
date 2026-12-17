@@ -1,31 +1,54 @@
-#!/bin/bash
-set -Eeuo pipefail
+#!/usr/bin/env bash
+# @file tep_shell
+# @brief Install the shell tools of the pkg_installer tool list
+# @description Runs the package installer's shell installer in its virtualenv.
+# Reached through the `~/.local/bin/tep_shell` link, so the library is found
+# from the real path of this file.
+SCRIPT_DIR="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=../lib/dybatpho/init.sh
+. "${SCRIPT_DIR}/../lib/dybatpho/init.sh" --modules cli || exit 1
+dybatpho::register_common_handlers
 
-RUNTIME_DIR="$HOME/.config/pkg_installer"
-source $RUNTIME_DIR/.venv/bin/activate
+RUNTIME_DIR="${HOME}/.config/pkg_installer"
 
-_usage() {
-  echo "$0 usage:" && grep -E " \w) #" "$0" | sed -e 's/\(.\)) #/-\1/g'
-  exit 0
+#######################################
+# @description Run the shell installer with the parsed options
+# @noargs
+#######################################
+# dyshellint disable=SC2154 TOOL and ESSENTIAL_ONLY are set by the option parser
+function _main {
+  local venv="${RUNTIME_DIR}/.venv/bin/activate"
+  dybatpho::is readable "${venv}" || dybatpho::die "No virtualenv at ${venv}; run 'uv sync' in ${RUNTIME_DIR}"
+  # shellcheck source=/dev/null
+  . "${venv}" || dybatpho::die "Could not activate ${venv}"
+
+  local -a args=()
+  dybatpho::is true "${ESSENTIAL_ONLY}" && args+=(--essential-only)
+  [[ -n "${TOOL}" ]] && args+=(--tool "${TOOL}")
+  python "${RUNTIME_DIR}/shell_installer.py" ${args[@]+"${args[@]}"}
 }
 
-_parse_args() {
-  while getopts ":het:" arg; do
-    case $arg in
-      e) # Install only essential tool
-        export FLAG_INSTALL_IS_ESSENTIAL_ONLY=true
-        ;;
-      t) # Tool name
-        TOOL=$OPTARG
-        ;;
-      h) # Display help
-        _usage
-        ;;
-      *) ;;
-    esac
-  done
+#######################################
+# @description Print the dotfiles commit this script runs from
+# @noargs
+# @stdout The short commit, with `-dirty` when the checkout has changes
+#######################################
+function _version {
+  git -C "${SCRIPT_DIR}" describe --always --dirty
 }
 
-TOOL=
-_parse_args "$@"
-python $RUNTIME_DIR/shell_installer.py "$TOOL"
+#######################################
+# @description Spec of the command line
+# @noargs
+#######################################
+function _spec_main {
+  dybatpho::opts::setup "Install the shell tools of the pkg_installer tool list" - action:"_main"
+  dybatpho::opts::param "Install only this tool" TOOL --tool -t init:=""
+  dybatpho::opts::flag "Install only the essential shell tools" ESSENTIAL_ONLY --essential-only -e \
+    on:true off:false init:="false"
+  dybatpho::opts::disp "Show version" --version action:"_version"
+  dybatpho::opts::disp "Show help" --help -h action:"dybatpho::generate_help _spec_main"
+}
+
+dybatpho::generate_from_spec _spec_main "$@"
