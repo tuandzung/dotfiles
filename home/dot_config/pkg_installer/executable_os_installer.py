@@ -303,7 +303,7 @@ def _ensure_flatpak_ubuntu() -> None:
     )
 
     subprocess.run(
-        ["sudo", "flatpak", "install", "-y", "com.github.tchx84.Flatseal", FLATHUB_REMOTE_NAME],
+        ["sudo", "flatpak", "install", "-y", FLATHUB_REMOTE_NAME, "com.github.tchx84.Flatseal"],
         check=True,
     )
 
