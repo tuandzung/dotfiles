@@ -621,6 +621,12 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         action="store_true",
         help="Kept for compatibility; currently unused",
     )
+    parser.add_argument(
+        "-u",
+        "--update",
+        action="store_true",
+        help="Use the install state: skip a tool already at its latest release, record what installs",
+    )
     parser.add_argument("tool_positional", nargs="?", default=None)
     return parser.parse_args(argv[1:])
 
@@ -649,7 +655,18 @@ def main(argv: list[str]) -> int:
             logger.warning(f'No tool with method: "binary" found with name: "{tool_name or ""}"')
             return 0
 
-        failed = binaries_installer(binary_tools, ctx=ctx)
+        if args.update:
+            # Same install state as main.py: skip a tool already at its latest tag, record what installs.
+            state_path = state.state_path()
+            states = state.load(state_path, all_tools)
+            failed = binaries_installer(
+                binary_tools,
+                ctx=ctx,
+                install_state=states,
+                on_installed=lambda tool, version=None: state.record(state_path, states, tool, version),
+            )
+        else:
+            failed = binaries_installer(binary_tools, ctx=ctx)
         if failed:
             logger.error(f"Not installed: {', '.join(failed)}")
         return 1 if failed else 0

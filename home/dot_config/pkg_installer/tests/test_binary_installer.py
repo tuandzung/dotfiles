@@ -251,3 +251,42 @@ def test_cli_exit_code_follows_failures(env: SimpleNamespace, failed: list[str],
     env.monkeypatch.setattr(installer, "binaries_installer", lambda *_a, **_k: failed)
 
     assert installer.main(["binary_installer.py", "-t", "fd"]) == code
+
+
+def test_cli_update_uses_and_records_install_state(env: SimpleNamespace, tmp_path: Path) -> None:
+    path = tmp_path / "state.json"
+    fd, bat = tool("fd"), tool("bat")
+    state.save(path, {"fd": {"entry": state.entry_hash(fd), "version": "v1"}})
+    session = FakeSession({"o/fd/": (200, "v1"), "o/bat/": (200, "v3")})
+    env.monkeypatch.setattr(
+        installer,
+        "requests",
+        SimpleNamespace(Session=lambda: session, RequestException=requests.RequestException),
+    )
+    env.monkeypatch.setattr(installer, "_build_context", lambda: env.ctx)
+    env.monkeypatch.setattr(installer, "load_all_tools", lambda: [fd, bat])
+    env.monkeypatch.setattr(state, "state_path", lambda: path)
+
+    assert installer.main(["binary_installer.py", "--update"]) == 0
+
+    assert env.downloads == ["bat"]
+    assert state.load(path, [fd, bat])["bat"] == {"entry": state.entry_hash(bat), "version": "v3"}
+
+
+def test_cli_without_update_ignores_install_state(env: SimpleNamespace, tmp_path: Path) -> None:
+    path = tmp_path / "state.json"
+    fd = tool("fd")
+    state.save(path, {"fd": {"entry": state.entry_hash(fd), "version": "v1"}})
+    session = FakeSession({"o/fd/": (200, "v1")})
+    env.monkeypatch.setattr(
+        installer,
+        "requests",
+        SimpleNamespace(Session=lambda: session, RequestException=requests.RequestException),
+    )
+    env.monkeypatch.setattr(installer, "_build_context", lambda: env.ctx)
+    env.monkeypatch.setattr(installer, "load_all_tools", lambda: [fd])
+    env.monkeypatch.setattr(state, "state_path", lambda: path)
+
+    assert installer.main(["binary_installer.py", "-t", "fd"]) == 0
+
+    assert env.downloads == ["fd"]
