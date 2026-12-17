@@ -34,4 +34,4 @@ _parse_args() {
 
 TOOL=
 _parse_args "$@"
-python $RUNTIME_DIR/binary_installer.py "$TOOL"
+python "$RUNTIME_DIR/binary_installer.py" --update "$TOOL"
