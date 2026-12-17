@@ -70,7 +70,11 @@ def tool(name: str, provider: str = "github") -> dict:
 def run(
     env: SimpleNamespace, session: FakeSession, tools: list[dict], recorded: dict, installed: list
 ) -> None:
-    env.monkeypatch.setattr(installer, "requests", SimpleNamespace(Session=lambda: session, RequestException=requests.RequestException))
+    env.monkeypatch.setattr(
+        installer,
+        "requests",
+        SimpleNamespace(Session=lambda: session, RequestException=requests.RequestException),
+    )
     installer.binaries_installer(
         tools,
         ctx=env.ctx,
@@ -153,7 +157,9 @@ def test_gitlab_rate_limit_leaves_github_working(env: SimpleNamespace) -> None:
     assert installed == [("fd", "v2")]
 
 
-def test_rate_limit_warns_once_and_names_token(env: SimpleNamespace, caplog: pytest.LogCaptureFixture) -> None:
+def test_rate_limit_warns_once_and_names_token(
+    env: SimpleNamespace, caplog: pytest.LogCaptureFixture
+) -> None:
     tools = [tool("fd"), tool("bat"), tool("rg")]
 
     with caplog.at_level(logging.INFO):
