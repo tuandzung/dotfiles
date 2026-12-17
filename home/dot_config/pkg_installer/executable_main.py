@@ -21,7 +21,7 @@ def main(argv: list[str]) -> int:
     )
     args = parser.parse_args(argv[1:])
 
-    all_tools = [tool for tool in load_all_tools() if tool]
+    all_tools = load_all_tools()
 
     state_path = state.state_path()
     states = state.load(state_path, all_tools)
