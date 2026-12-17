@@ -12,6 +12,7 @@ import state
 from logger import logger
 from utils import get_os_info, load_all_tools
 
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="main.py")
     parser.add_argument(
@@ -56,8 +57,10 @@ def main(argv: list[str]) -> int:
     logger.info("All tools downloaded and installed.")
     return 0
 
+
 def cli() -> None:
     raise SystemExit(main(sys.argv))
+
 
 if __name__ == "__main__":
     cli()

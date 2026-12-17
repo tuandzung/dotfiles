@@ -35,11 +35,13 @@ try:
 except ModuleNotFoundError:  # pragma: no cover
     tqdm = None
 
+
 class ToolHook(TypedDict):
     """Hooks to run before and after tool execution."""
 
     before: str
     after: str
+
 
 class ToolArchive(TypedDict):
     """Legacy paths to include in the tool archive."""
@@ -47,12 +49,14 @@ class ToolArchive(TypedDict):
     paths: list[str]
     strip_components: NotRequired[int]
 
+
 class ToolArchiveEntry(TypedDict):
     """One archive path install rule."""
 
     path: str
     strip: NotRequired[int]
     location: NotRequired[str]
+
 
 class GithubSource(TypedDict):
     """GitHub repository information."""
@@ -62,6 +66,7 @@ class GithubSource(TypedDict):
     version: NotRequired[str]
     sha256: NotRequired[str]
 
+
 class GitlabSource(TypedDict):
     """GitLab repository information."""
 
@@ -70,6 +75,7 @@ class GitlabSource(TypedDict):
     version: NotRequired[str]
     host: NotRequired[str]
     sha256: NotRequired[str]
+
 
 class Tool(TypedDict):
     """Tool information."""
@@ -83,10 +89,13 @@ class Tool(TypedDict):
     gitlab: GitlabSource
     location: NotRequired[str]
 
+
 Provider = str  # "github" | "gitlab"
+
 
 class RateLimitError(RuntimeError):
     """A provider answered 403/429 to a latest-tag lookup."""
+
 
 @dataclass(frozen=True)
 class InstallerContext:
@@ -98,10 +107,13 @@ class InstallerContext:
     github_auth_header: Mapping[str, str]
     gitlab_token: str | None
 
+
 _LAST_TEMP_DIR: Path | None = None
+
 
 def _ensure_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
+
 
 def _make_github_auth_header(username: str | None, token: str | None) -> Mapping[str, str]:
     if not token:
@@ -112,13 +124,16 @@ def _make_github_auth_header(username: str | None, token: str | None) -> Mapping
     encoded_credentials = b64encode(credentials.encode("utf-8")).decode("utf-8")
     return {"Authorization": f"Basic {encoded_credentials}"}
 
+
 def _gitlab_headers(gitlab_token: str | None) -> dict[str, str]:
     if not gitlab_token:
         return {}
     return {"PRIVATE-TOKEN": gitlab_token}
 
+
 def _cleanup_temp_dir(temp_dir: Path) -> None:
     shutil.rmtree(temp_dir, ignore_errors=True)
+
 
 def _is_rate_limited(response: Any) -> bool:
     """Tell whether a response is a rate limit: any 429, or a 403 saying no quota left or Retry-After."""
@@ -170,6 +185,7 @@ def _get_latest_release_tag_from_github_api(
         raise RuntimeError("Unexpected GitHub release payload")
     return tag_name
 
+
 def _get_latest_release_tag_from_gitlab_api(
     session: requests.Session, tool: Tool, gitlab_token: str | None
 ) -> str:
@@ -192,6 +208,7 @@ def _get_latest_release_tag_from_gitlab_api(
             return tag_name
     raise RuntimeError("Unexpected GitLab release payload")
 
+
 def _with_hooks(func: Callable[..., None], tool: Tool, version: str) -> Callable[..., None]:
     @wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> None:
@@ -208,8 +225,10 @@ def _with_hooks(func: Callable[..., None], tool: Tool, version: str) -> Callable
 
     return wrapper
 
+
 def _make_executable(path: Path) -> None:
     path.chmod(path.stat().st_mode | 0o111)
+
 
 def _resolve_archive_location(location: str | None, version: str, install_dir: Path) -> Path:
     if not location:
@@ -340,6 +359,7 @@ def _extract_and_install_archive(
     except patoolib.util.PatoolError as e:
         raise RuntimeError(f"Failed to extract {release_asset}: {e}") from e
 
+
 def _download_asset(
     session: requests.Session,
     asset_url: str,
@@ -367,6 +387,7 @@ def _download_asset(
 
     logger.info(f"Successfully downloaded {release_asset}")
     return asset_path
+
 
 def _build_release_download_url(
     provider: Provider,
@@ -435,10 +456,12 @@ def _select_source(tool: Tool) -> tuple[Provider, Mapping[str, Any]]:
         return "gitlab", tool["gitlab"]
     raise KeyError("No supported source defined (github/gitlab)")
 
+
 def _iter_binary_tools(all_tools: Iterable[Tool]) -> Iterator[Tool]:
     for tool in all_tools:
         if tool and tool.get("method") == "binary":
             yield tool
+
 
 def binaries_installer(
     tools: Iterable[Tool],
@@ -498,7 +521,9 @@ def binaries_installer(
                     except RateLimitError as exc:
                         rate_limited.add(provider)
                         hint = " Set GITHUB_TOKEN to raise the limit." if provider == "github" else ""
-                        logger.warning(f"{exc}; skipping floating version checks for the rest of the run.{hint}")
+                        logger.warning(
+                            f"{exc}; skipping floating version checks for the rest of the run.{hint}"
+                        )
                         failed.append(name)
                         continue
                     except (requests.RequestException, RuntimeError, ValueError) as exc:
@@ -540,7 +565,9 @@ def binaries_installer(
                     checksum_asset = source.get("sha256")
                     if checksum_asset:
                         checksum_asset = handle_version_tags(str(checksum_asset), version)
-                        checksum_url = _build_release_download_url(provider, source, release_tag, checksum_asset)
+                        checksum_url = _build_release_download_url(
+                            provider, source, release_tag, checksum_asset
+                        )
                         checksum_path = _download_asset(
                             session,
                             checksum_url,
@@ -582,6 +609,7 @@ def binaries_installer(
             _cleanup_temp_dir(ctx.temp_dir)
     return failed
 
+
 def _build_context() -> InstallerContext:
     global _LAST_TEMP_DIR
     install_dir = Path("~/.local/bin").expanduser()
@@ -607,6 +635,7 @@ def _build_context() -> InstallerContext:
         gitlab_token=gitlab_token,
     )
 
+
 def cleanup() -> None:
     """
     Backwards-compatible cleanup hook.
@@ -617,6 +646,7 @@ def cleanup() -> None:
     """
     if _LAST_TEMP_DIR is not None:
         _cleanup_temp_dir(_LAST_TEMP_DIR)
+
 
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog=Path(argv[0]).name)
@@ -653,6 +683,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("tool_positional", nargs="?", default=None)
     return parser.parse_args(argv[1:])
+
 
 def main(argv: list[str]) -> int:
     args = _parse_args(argv)
@@ -700,8 +731,10 @@ def main(argv: list[str]) -> int:
     finally:
         _cleanup_temp_dir(ctx.temp_dir)
 
+
 def cli() -> None:
     raise SystemExit(main(sys.argv))
+
 
 if __name__ == "__main__":
     cli()

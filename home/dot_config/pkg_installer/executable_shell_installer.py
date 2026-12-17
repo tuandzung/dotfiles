@@ -12,6 +12,7 @@ from typing import NotRequired, TypedDict
 from logger import logger
 from utils import get_os_info, load_all_tools
 
+
 class ShellTool(TypedDict, total=False):
     """Shell tool definition."""
 
@@ -22,6 +23,7 @@ class ShellTool(TypedDict, total=False):
     content: str
     # allow other keys (e.g. metadata) without typing every field
     description: NotRequired[str]
+
 
 def run_shell_command(command: str) -> None:
     """Run command in bash with dybatpho sourced, so `content` can call dybatpho::*."""
@@ -35,18 +37,22 @@ def run_shell_command(command: str) -> None:
     except subprocess.CalledProcessError as exc:
         raise RuntimeError(f"Failed to run command: {exc}") from exc
 
+
 def _iter_shell_tools(all_tools: Iterable[ShellTool]) -> Iterator[ShellTool]:
     for tool in all_tools:
         if tool and tool.get("method") == "shell":
             yield tool
+
 
 def _find_dependencies(dependency_names: Iterable[str]) -> list[ShellTool]:
     wanted = set(dependency_names)
     all_tools = load_all_tools()
     return [tool for tool in all_tools if tool and tool.get("name") in wanted]
 
+
 # Several tools share a dependency (mise); install each once per run.
 _installed_dependencies: set[str] = set()
+
 
 def install_dependencies(dependencies: Iterable[str]) -> None:
     deps = _find_dependencies(name for name in dependencies if name not in _installed_dependencies)
@@ -61,6 +67,7 @@ def install_dependencies(dependencies: Iterable[str]) -> None:
         # ignore the variable.
         run_shell_command(f"FLAG_INSTALL_NOT_EXISTS_ONLY=true tep_{dep_method} -t {dep_name}")
         _installed_dependencies.add(dep_name)
+
 
 def shell_installer(
     packages: Iterable[ShellTool],
@@ -91,6 +98,7 @@ def shell_installer(
         if on_installed:
             on_installed(pkg)
 
+
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog=Path(argv[0]).name)
     parser.add_argument(
@@ -108,6 +116,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("tool_positional", nargs="?", default=None)
     return parser.parse_args(argv[1:])
+
 
 def main(argv: list[str]) -> int:
     try:
@@ -132,8 +141,10 @@ def main(argv: list[str]) -> int:
         logger.error(str(exc))
         return 1
 
+
 def cli() -> None:
     raise SystemExit(main(sys.argv))
+
 
 if __name__ == "__main__":
     cli()

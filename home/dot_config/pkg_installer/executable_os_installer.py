@@ -14,11 +14,13 @@ from typing import NotRequired, TypedDict
 from logger import logger
 from utils import get_os_info, load_all_tools, run_hook
 
+
 class HookConfig(TypedDict, total=False):
     """Configuration for hooks to run before or after package installation."""
 
     before: str
     after: str
+
 
 class PackageConfig(TypedDict, total=False):
     """Configuration for a package to be installed."""
@@ -34,14 +36,17 @@ class PackageConfig(TypedDict, total=False):
     repo_version: NotRequired[str]
     key: NotRequired[str]
 
+
 FLATHUB_REMOTE_NAME = "flathub"
 FLATHUB_REMOTE_URL = "https://dl.flathub.org/repo/flathub.flatpakrepo"
+
 
 class OsConfig(TypedDict, total=False):
     """Configuration for the operating system."""
 
     packages: list[PackageConfig]
     hook: HookConfig
+
 
 class ToolConfig(TypedDict, total=False):
     """Configuration for a tool to be installed."""
@@ -54,6 +59,7 @@ class ToolConfig(TypedDict, total=False):
     ubuntu: NotRequired[OsConfig]
     macos: NotRequired[OsConfig]
     termux: NotRequired[OsConfig]
+
 
 def detect_os() -> str:
     """Detect the current operating system."""
@@ -68,6 +74,7 @@ def detect_os() -> str:
     if system == "android":
         return "termux"
     return system
+
 
 def update_repositories(os_type: str) -> None:
     """Update repositories for the detected OS."""
@@ -86,6 +93,7 @@ def update_repositories(os_type: str) -> None:
         raise ValueError(f"Unsupported OS: {os_type}")
     logger.info("Repository update completed successfully.")
 
+
 def is_package_installed_gentoo(package_name: str) -> bool:
     """Check if a package is installed on Gentoo."""
     result = subprocess.run(
@@ -94,6 +102,7 @@ def is_package_installed_gentoo(package_name: str) -> bool:
         check=False,
     )
     return result.returncode == 0
+
 
 def is_package_installed_arch(package_name: str) -> bool:
     """Check if a package is installed on Arch Linux."""
@@ -104,11 +113,13 @@ def is_package_installed_arch(package_name: str) -> bool:
     )
     return result.returncode == 0
 
+
 def is_package_installed_macos(package_name: str, cask: bool = False) -> bool:
     """Check if a package is installed on macOS."""
     cmd = ["brew", "list", "--cask", package_name] if cask else ["brew", "list", package_name]
     result = subprocess.run(cmd, capture_output=True, check=False)
     return result.returncode == 0
+
 
 def is_package_installed_ubuntu(package_name: str) -> bool:
     """Check if a package is installed on Ubuntu."""
@@ -119,6 +130,7 @@ def is_package_installed_ubuntu(package_name: str) -> bool:
     )
     return result.returncode == 0
 
+
 def is_flatpak_app_installed(app_id: str) -> bool:
     """Check if a Flatpak app is installed system-wide."""
     result = subprocess.run(
@@ -127,6 +139,7 @@ def is_flatpak_app_installed(app_id: str) -> bool:
         check=False,
     )
     return result.returncode == 0
+
 
 def is_package_installed_termux(package_name: str) -> bool:
     """Check if a package is installed on Termux."""
@@ -137,9 +150,11 @@ def is_package_installed_termux(package_name: str) -> bool:
     )
     return result.returncode == 0
 
+
 def _run_os_hooks(hooks: HookConfig | None, when: str) -> None:
     if hooks and when in hooks:
         run_hook(hooks[when])
+
 
 def install_packages_gentoo(packages: Iterable[PackageConfig], hooks: HookConfig | None) -> None:
     """Install packages on Gentoo using emerge, handle package.use, and add overlays."""
@@ -196,6 +211,7 @@ def install_packages_gentoo(packages: Iterable[PackageConfig], hooks: HookConfig
 
     _run_os_hooks(hooks, "after")
 
+
 def install_packages_arch(packages: Iterable[PackageConfig], hooks: HookConfig | None) -> None:
     """Install packages on Arch Linux using paru/pacman."""
     packages_to_install: list[PackageConfig] = []
@@ -234,6 +250,7 @@ def install_packages_arch(packages: Iterable[PackageConfig], hooks: HookConfig |
 
     _run_os_hooks(hooks, "after")
 
+
 def install_packages_macos(packages: Iterable[PackageConfig], hooks: HookConfig | None) -> None:
     """Install packages on macOS using Homebrew and Homebrew Cask."""
     packages_to_install: list[PackageConfig] = []
@@ -267,6 +284,7 @@ def install_packages_macos(packages: Iterable[PackageConfig], hooks: HookConfig 
             subprocess.run(["brew", "install", name], check=True)
 
     _run_os_hooks(hooks, "after")
+
 
 def _install_apt_packages_ubuntu(packages: Iterable[PackageConfig]) -> None:
     for pkg in packages:
@@ -331,6 +349,7 @@ def _install_apt_packages_ubuntu(packages: Iterable[PackageConfig]) -> None:
         logger.info(f"Installing {name}...")
         subprocess.run(["sudo", "apt", "install", "-y", name], check=True)
 
+
 def _ensure_flatpak_ubuntu() -> None:
     if is_package_installed_ubuntu("flatpak"):
         logger.info("Package flatpak is already installed. Skipping...")
@@ -348,6 +367,7 @@ def _ensure_flatpak_ubuntu() -> None:
         check=True,
     )
 
+
 def _install_flatpak_apps_ubuntu(packages: Iterable[PackageConfig]) -> None:
     _ensure_flatpak_ubuntu()
     for pkg in packages:
@@ -356,6 +376,7 @@ def _install_flatpak_apps_ubuntu(packages: Iterable[PackageConfig]) -> None:
             continue
         logger.info(f"Installing Flatpak app {app_id} from Flathub...")
         subprocess.run(["sudo", "flatpak", "install", "-y", FLATHUB_REMOTE_NAME, app_id], check=True)
+
 
 def install_packages_ubuntu(packages: Iterable[PackageConfig], hooks: HookConfig | None) -> None:
     """Install packages on Ubuntu using apt and Flatpak."""
@@ -391,6 +412,7 @@ def install_packages_ubuntu(packages: Iterable[PackageConfig], hooks: HookConfig
         _install_flatpak_apps_ubuntu(flatpak_packages_to_install)
     _run_os_hooks(hooks, "after")
 
+
 def install_packages_termux(packages: Iterable[PackageConfig], hooks: HookConfig | None) -> None:
     """Install packages on Termux using pkg."""
     packages_to_install: list[PackageConfig] = []
@@ -419,6 +441,7 @@ def install_packages_termux(packages: Iterable[PackageConfig], hooks: HookConfig
 
     _run_os_hooks(hooks, "after")
 
+
 def install_packages(packages: Iterable[PackageConfig], hooks: HookConfig | None, os_type: str) -> None:
     """Install packages based on the OS type."""
     if os_type == "gentoo":
@@ -433,6 +456,7 @@ def install_packages(packages: Iterable[PackageConfig], hooks: HookConfig | None
         install_packages_termux(packages, hooks)
     else:
         raise ValueError(f"Unsupported OS: {os_type}")
+
 
 def os_packages_installer(
     os_type: str,
@@ -472,6 +496,7 @@ def os_packages_installer(
             on_installed(config)
         logger.info("Package installation completed successfully.")
 
+
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog=Path(argv[0]).name)
     parser.add_argument(
@@ -489,6 +514,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("tool_positional", nargs="?", default=None)
     return parser.parse_args(argv[1:])
+
 
 def main(argv: list[str], *, detected_os: str) -> int:
     try:
@@ -516,10 +542,12 @@ def main(argv: list[str], *, detected_os: str) -> int:
         logger.error(str(exc))
         return 1
 
+
 def cli() -> None:
     os_info = get_os_info()
     logger.info(f"Detected OS: {os_info.get('name')}")
     raise SystemExit(main(sys.argv, detected_os=os_info.get("shortCode")))
+
 
 if __name__ == "__main__":
     cli()
