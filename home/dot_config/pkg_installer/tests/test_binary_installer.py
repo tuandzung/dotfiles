@@ -57,11 +57,19 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     for d in (ctx.install_dir, ctx.temp_dir):
         d.mkdir()
     downloads: list[str] = []
+    download_headers: list[dict[str, str]] = []
 
     def fake_download(
-        _session: object, _url: str, asset: str, *, destination_dir: Path, **_kw: object
+        _session: object,
+        _url: str,
+        asset: str,
+        *,
+        destination_dir: Path,
+        headers: dict[str, str] | None = None,
+        **_kw: object,
     ) -> Path:
         downloads.append(asset)
+        download_headers.append(dict(headers or {}))
         path = destination_dir / asset
         path.write_text("bin")
         return path
@@ -70,7 +78,9 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.delenv("FLAG_INSTALL_IS_ESSENTIAL_ONLY", raising=False)
     monkeypatch.delenv("FLAG_INSTALL_NOT_EXISTS_ONLY", raising=False)
     monkeypatch.setenv("INSTALL_LOCATION", "")
-    return SimpleNamespace(ctx=ctx, downloads=downloads, monkeypatch=monkeypatch)
+    return SimpleNamespace(
+        ctx=ctx, downloads=downloads, download_headers=download_headers, monkeypatch=monkeypatch
+    )
 
 
 def tool(name: str, provider: str = "github") -> dict:
@@ -348,6 +358,12 @@ GITHUB_TOKEN = {"Authorization": "Bearer dummy"}  # not a real token
             id="away-and-back",
         ),
         pytest.param(
+            GITLAB_URL, GITLAB_TOKEN, ["https://evil.com\\@gitlab.com/x"], [False], id="backslash-userinfo"
+        ),
+        pytest.param(
+            GITLAB_URL, GITLAB_TOKEN, ["https://gitlab.com@evil.com/x"], [False], id="userinfo-host"
+        ),
+        pytest.param(
             GITHUB_URL,
             GITHUB_TOKEN,
             ["https://objects.githubusercontent.com/x"],
@@ -446,6 +462,11 @@ def _gitlab_ctx(
         ("https://gitlab.example.com", "http://gitlab.example.com", False),
         ("http://gitlab.example.com", "https://gitlab.example.com", False),
         ("https://gitlab.example.com", "https://gitlab.example.com:8443", False),
+        ("https://gitlab.com", "https://evil.com\\@gitlab.com", False),
+        ("https://gitlab.com", "https://gitlab.com@evil.com", False),
+        ("https://gitlab.com", "https://user@gitlab.com", False),
+        ("https://gitlab.com", "https://gitlab.com /x", False),
+        ("https://gitlab.com", "https://gitlab.com\t.evil.com", False),
     ],
 )
 def test_gitlab_token_only_for_matching_host(gitlab_host: str | None, tool_host: str, sent: bool) -> None:
@@ -490,3 +511,5 @@ def test_gitlab_tool_token_follows_gitlab_host(
 
     assert session.urls
     assert all(("PRIVATE-TOKEN" in h) is sent for h in session.request_headers)
+    assert env.download_headers
+    assert all(("PRIVATE-TOKEN" in h) is sent for h in env.download_headers)

@@ -129,15 +129,25 @@ def _make_github_auth_header(username: str | None, token: str | None) -> Mapping
 _DEFAULT_GITLAB_HOST = "https://gitlab.com"
 
 
-def _origin(host: str) -> tuple[str, str, int | None] | None:
-    """Normalise a host URL (or bare hostname, taken as https) to (scheme, hostname, port)."""
-    host = host.strip()
-    if "://" not in host:
-        host = f"https://{host}"
+def _origin(url: str) -> tuple[str, str, int | None] | None:
+    """
+    Normalise a URL (or bare hostname, taken as https) to (scheme, hostname, port).
+
+    Fails closed with None for anything the stdlib and urllib3 could read
+    differently: backslashes, whitespace, control characters, userinfo, no
+    hostname or an unparseable port.
+    """
+    url = url.strip()
+    if any(ch == "\\" or ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in url):
+        return None
+    if "://" not in url:
+        url = f"https://{url}"
     try:
-        parts = urlsplit(host)
+        parts = urlsplit(url)
         port = parts.port
     except ValueError:
+        return None
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
         return None
     if not parts.hostname:
         return None
@@ -150,7 +160,8 @@ def _gitlab_headers(ctx: InstallerContext, tool_host: str) -> dict[str, str]:
     if not ctx.gitlab_token:
         return {}
     token_origin = _origin(ctx.gitlab_host or _DEFAULT_GITLAB_HOST)
-    if token_origin is None or token_origin != _origin(tool_host):
+    tool_origin = _origin(tool_host)
+    if token_origin is None or tool_origin is None or token_origin != tool_origin:
         logger.debug(f"GitLab token withheld: {tool_host} is not the GITLAB_HOST instance")
         return {}
     return {"PRIVATE-TOKEN": ctx.gitlab_token}
@@ -180,7 +191,9 @@ def _get_same_origin(
     change, so a custom header like GitLab's PRIVATE-TOKEN would reach the CDN.
     Once a hop leaves the original origin, no later hop gets the headers again.
     """
-    origin = urlsplit(url)[:2]
+    origin = _origin(url)
+    if origin is None:
+        headers = {}
     response = session.get(url, headers=headers, allow_redirects=False, **kwargs)
     for _ in range(30):  # requests' own redirect limit
         location = session.get_redirect_target(response)
@@ -188,7 +201,8 @@ def _get_same_origin(
             break
         response.close()
         url = urljoin(url, location)
-        if urlsplit(url)[:2] != origin:
+        hop_origin = _origin(url)
+        if hop_origin is None or hop_origin != origin:
             headers = {}
         response = session.get(url, headers=headers, allow_redirects=False, **kwargs)
     return response
@@ -424,7 +438,7 @@ def _build_release_download_url(
     if provider == "github":
         return f"https://github.com/{repo}/releases/download/{release_tag}/{filename}"
 
-    host = str(source.get("host", "https://gitlab.com")).rstrip("/")
+    host = str(source.get("host", _DEFAULT_GITLAB_HOST)).rstrip("/")
     return f"{host}/{repo}/-/releases/{release_tag}/downloads/{filename}"
 
 
