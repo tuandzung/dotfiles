@@ -1,0 +1,118 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
+
+import pytest
+
+import executable_binary_installer as installer
+import state
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+class FakeSession:
+    """Answers release lookups from a {url fragment: (status, tag)} map."""
+
+    def __init__(self, answers: dict[str, tuple[int, str]]) -> None:
+        self.answers = answers
+        self.urls: list[str] = []
+
+    def __enter__(self) -> FakeSession:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def get(self, url: str, **_kwargs: object) -> SimpleNamespace:
+        self.urls.append(url)
+        status, tag = next(v for k, v in self.answers.items() if k in url)
+        body = {"tag_name": tag}
+        return SimpleNamespace(status_code=status, json=lambda: [body] if "/api/v4/" in url else body)
+
+
+@pytest.fixture
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    ctx = installer.InstallerContext(
+        install_dir=tmp_path / "bin",
+        man_dir=tmp_path / "man",
+        temp_dir=tmp_path / "tmp",
+        github_auth_header={},
+        gitlab_token=None,
+    )
+    for d in (ctx.install_dir, ctx.temp_dir):
+        d.mkdir()
+    downloads: list[str] = []
+
+    def fake_download(
+        _session: object, _url: str, asset: str, *, destination_dir: Path, **_kw: object
+    ) -> Path:
+        downloads.append(asset)
+        path = destination_dir / asset
+        path.write_text("bin")
+        return path
+
+    monkeypatch.setattr(installer, "_download_asset", fake_download)
+    monkeypatch.delenv("FLAG_INSTALL_IS_ESSENTIAL_ONLY", raising=False)
+    monkeypatch.delenv("FLAG_INSTALL_NOT_EXISTS_ONLY", raising=False)
+    monkeypatch.setenv("INSTALL_LOCATION", "")
+    return SimpleNamespace(ctx=ctx, downloads=downloads, monkeypatch=monkeypatch)
+
+
+def tool(name: str, provider: str = "github") -> dict:
+    return {"name": name, "method": "binary", provider: {"repo": f"o/{name}", "release_asset": name}}
+
+
+def run(
+    env: SimpleNamespace, session: FakeSession, tools: list[dict], recorded: dict, installed: list
+) -> None:
+    env.monkeypatch.setattr(installer, "requests", SimpleNamespace(Session=lambda: session))
+    installer.binaries_installer(
+        tools,
+        ctx=env.ctx,
+        on_installed=lambda t, v=None: installed.append((t["name"], v)),
+        install_state=recorded,
+    )
+
+
+def test_unchanged_entry_and_same_tag_skips_download(env: SimpleNamespace) -> None:
+    fd = tool("fd")
+    recorded = {"fd": {"entry": state.entry_hash(fd), "version": "v2"}}
+    installed: list = []
+
+    run(env, FakeSession({"o/fd": (200, "v2")}), [fd], recorded, installed)
+
+    assert env.downloads == []
+    assert installed == []
+
+
+def test_new_tag_installs_and_records_it(env: SimpleNamespace) -> None:
+    fd = tool("fd")
+    recorded = {"fd": {"entry": state.entry_hash(fd), "version": "v1"}}
+    installed: list = []
+
+    run(env, FakeSession({"o/fd": (200, "v2")}), [fd], recorded, installed)
+
+    assert env.downloads == ["fd"]
+    assert installed == [("fd", "v2")]
+
+
+def test_lookup_failure_keeps_tool_and_continues(env: SimpleNamespace) -> None:
+    fd, bat = tool("fd"), tool("bat")
+    installed: list = []
+
+    run(env, FakeSession({"o/fd": (500, ""), "o/bat": (200, "v3")}), [fd, bat], {}, installed)
+
+    assert installed == [("bat", "v3")]
+
+
+def test_rate_limit_stops_provider_queries(env: SimpleNamespace) -> None:
+    fd, bat, gl = tool("fd"), tool("bat"), tool("gl", "gitlab")
+    session = FakeSession({"o/fd": (403, ""), "o/bat": (200, "v1"), "o%2Fgl": (200, "v9")})
+    installed: list = []
+
+    run(env, session, [fd, bat, gl], {}, installed)
+
+    assert not any("o/bat" in url for url in session.urls)
+    assert installed == [("gl", "v9")]

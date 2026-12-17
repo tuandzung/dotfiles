@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, NotRequired, TypedDict
 from urllib.parse import quote_plus
 
+import state
 from logger import logger
 from utils import handle_version_tags, load_all_tools, run_hook
 
@@ -83,6 +84,9 @@ class Tool(TypedDict):
 
 Provider = str  # "github" | "gitlab"
 
+class RateLimitError(RuntimeError):
+    """A provider answered 403/429 to a latest-tag lookup."""
+
 @dataclass(frozen=True)
 class InstallerContext:
     """Context for the installer."""
@@ -119,6 +123,8 @@ def _get_latest_release_tag_from_github_api(
     repo = tool["github"]["repo"]
     github_api_url = f"https://api.github.com/repos/{repo}/releases/latest"
     response = session.get(github_api_url, headers=github_auth_header)
+    if response.status_code in (403, 429):
+        raise RateLimitError("GitHub rate limit reached")
     if response.status_code != 200:
         raise RuntimeError(f"Failed to fetch GitHub release information: {response.status_code}")
     release_info = response.json()
@@ -137,6 +143,8 @@ def _get_latest_release_tag_from_gitlab_api(
     releases_url = f"{host}/api/v4/projects/{quote_plus(repo, safe='')}/releases"
     params = {"per_page": 1, "order_by": "released_at", "sort": "desc"}
     response = session.get(releases_url, headers=_gitlab_headers(gitlab_token), params=params)
+    if response.status_code in (403, 429):
+        raise RateLimitError("GitLab rate limit reached")
     if response.status_code != 200:
         raise RuntimeError(f"Failed to fetch GitLab release information: {response.status_code}")
 
@@ -399,11 +407,21 @@ def binaries_installer(
     tools: Iterable[Tool],
     *,
     ctx: InstallerContext | None = None,
-    on_installed: Callable[[Tool], None] | None = None,
+    on_installed: Callable[..., None] | None = None,
+    install_state: Mapping[str, Mapping[str, str]] | None = None,
 ) -> None:
+    """
+    Install binary tools; on_installed gets (tool, release_tag).
+
+    A tool whose entry hash and latest release tag both match install_state is
+    skipped. A failed latest-tag lookup leaves the tool and its state untouched;
+    after a rate limit no further lookups go to that provider this run.
+    """
     flag_install_is_essential_only = os.environ.get("FLAG_INSTALL_IS_ESSENTIAL_ONLY")
     flag_install_not_exists_only = os.environ.get("FLAG_INSTALL_NOT_EXISTS_ONLY")
 
+    install_state = install_state or {}
+    rate_limited: set[str] = set()
     own_ctx = ctx is None
     ctx = _build_context() if ctx is None else ctx
     try:
@@ -423,14 +441,31 @@ def binaries_installer(
 
                 download_version = source.get("version")
                 if download_version in (None, "latest"):
-                    if provider == "github":
-                        release_tag = _get_latest_release_tag_from_github_api(
-                            session, tool, ctx.github_auth_header
-                        )
-                    else:
-                        release_tag = _get_latest_release_tag_from_gitlab_api(session, tool, ctx.gitlab_token)
+                    if provider in rate_limited:
+                        continue
+                    try:
+                        if provider == "github":
+                            release_tag = _get_latest_release_tag_from_github_api(
+                                session, tool, ctx.github_auth_header
+                            )
+                        else:
+                            release_tag = _get_latest_release_tag_from_gitlab_api(
+                                session, tool, ctx.gitlab_token
+                            )
+                    except RateLimitError as exc:
+                        rate_limited.add(provider)
+                        hint = " Set GITHUB_TOKEN to raise the limit." if provider == "github" else ""
+                        logger.warning(f"{exc}; skipping floating version checks for the rest of the run.{hint}")
+                        continue
+                    except Exception as exc:
+                        logger.warning(f"Could not look up the latest release of {name}: {exc}; keeping it")
+                        continue
                 else:
                     release_tag = str(download_version)
+                recorded = install_state.get(name, {})
+                if recorded.get("entry") == state.entry_hash(tool) and recorded.get("version") == release_tag:
+                    logger.info(f"{name} is already at {release_tag}, skipping...")
+                    continue
                 version = release_tag.removeprefix("v")
 
                 tool_location = _resolve_tool_location(tool, version, ctx.install_dir)
@@ -486,7 +521,7 @@ def binaries_installer(
                     )
                     logger.info(f"Successfully extracted and installed {release_asset}\n")
                 if on_installed:
-                    on_installed(tool)
+                    on_installed(tool, release_tag)
     finally:
         if own_ctx:
             _cleanup_temp_dir(ctx.temp_dir)

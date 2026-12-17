@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import sys
 from typing import Any
 
@@ -12,16 +13,24 @@ from logger import logger
 from utils import get_os_info, load_all_tools
 
 def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="main.py")
+    parser.add_argument(
+        "--update",
+        action="store_true",
+        help="Also check floating-version binary tools for a new release",
+    )
+    args = parser.parse_args(argv[1:])
+
     all_tools = [tool for tool in load_all_tools() if tool]
 
     state_path = state.state_path()
-    hashes = state.load(state_path, all_tools)
-    state.save(state_path, hashes)
-    tools = state.pending(hashes, all_tools)
-    logger.info(f"{len(tools)} of {len(all_tools)} tools changed since their last install ({state_path})")
+    states = state.load(state_path, all_tools)
+    state.save(state_path, states)
+    tools = state.pending(states, all_tools, update=args.update)
+    logger.info(f"{len(tools)} of {len(all_tools)} tools to check or install ({state_path})")
 
-    def on_installed(tool: Any) -> None:
-        state.record(state_path, hashes, tool)
+    def on_installed(tool: Any, version: str | None = None) -> None:
+        state.record(state_path, states, tool, version)
 
     tools_os = [tool for tool in tools if tool.get("method") == "os"]
     tools_bin = [tool for tool in tools if tool.get("method") == "binary"]
@@ -32,7 +41,7 @@ def main(argv: list[str]) -> int:
     detected_os = os_info.get("shortCode")
 
     os_packages_installer(detected_os, tools_os, on_installed)
-    binaries_installer(tools_bin, on_installed=on_installed)
+    binaries_installer(tools_bin, on_installed=on_installed, install_state=states)
     shell_installer(tools_shell, on_installed)
 
     cleanup()
