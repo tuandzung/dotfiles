@@ -127,3 +127,17 @@ Say which checks ran.
   credentials section of the machine-wide agent rules.
 - `.worktrees/` at the repository root is where worktrees go, and is already
   covered by the global gitignore.
+
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues on `tuandzung/dotfiles`, via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default triage labels, each label named after its role. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
