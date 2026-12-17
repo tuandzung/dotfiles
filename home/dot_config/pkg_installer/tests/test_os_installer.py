@@ -42,6 +42,7 @@ def test_ubuntu_installs_apt_packages_before_flatpak_bootstrap(monkeypatch: pyte
             "flathub",
             "https://dl.flathub.org/repo/flathub.flatpakrepo",
         ],
+        ["sudo", "flatpak", "install", "-y", "flathub", "com.github.tchx84.Flatseal"],
         ["sudo", "flatpak", "install", "-y", "flathub", "org.example.App"],
     ]
 
