@@ -485,6 +485,65 @@ def _iter_binary_tools(all_tools: Iterable[Tool]) -> Iterator[Tool]:
             yield tool
 
 
+def _latest_release_tag(
+    session: requests.Session, provider: Provider, tool: Tool, ctx: InstallerContext
+) -> str:
+    if provider == "github":
+        return _get_latest_release_tag_from_github_api(session, tool, ctx.github_auth_header)
+    return _get_latest_release_tag_from_gitlab_api(session, tool, ctx)
+
+
+def _install_tool(
+    session: requests.Session,
+    tool: Tool,
+    provider: Provider,
+    source: Mapping[str, Any],
+    release_tag: str,
+    ctx: InstallerContext,
+    tool_location: Path,
+) -> None:
+    """Download, verify and install one release of `tool`."""
+    version = release_tag.removeprefix("v")
+    release_asset = handle_version_tags(source["release_asset"], version)
+    asset_url = _build_release_download_url(provider, source, release_tag, release_asset)
+
+    if provider == "github":
+        download_headers = ctx.github_auth_header
+    else:
+        download_headers = _gitlab_headers(ctx, str(source.get("host", _DEFAULT_GITLAB_HOST)))
+
+    asset_path = _download_asset(
+        session, asset_url, release_asset, headers=download_headers, destination_dir=ctx.temp_dir
+    )
+
+    checksum_asset = source.get("sha256")
+    if checksum_asset:
+        checksum_asset = handle_version_tags(str(checksum_asset), version)
+        checksum_url = _build_release_download_url(provider, source, release_tag, checksum_asset)
+        checksum_path = _download_asset(
+            session, checksum_url, checksum_asset, headers=download_headers, destination_dir=ctx.temp_dir
+        )
+        _verify_sha256(asset_path, checksum_path, release_asset)
+
+    os.environ["RELEASE_ASSET"] = release_asset
+
+    if not tool.get("archive"):
+        dest_path = tool_location / tool["name"]
+        _ensure_destination_under_location(dest_path, tool_location)
+        _move_installed_file(asset_path, dest_path, make_executable=True)
+        return
+
+    _with_hooks(_extract_and_install_archive, tool, version)(
+        tool,
+        release_tag,
+        release_asset,
+        asset_path,
+        temp_dir=ctx.temp_dir,
+        install_dir=ctx.install_dir,
+    )
+    logger.info(f"Successfully extracted and installed {release_asset}\n")
+
+
 def binaries_installer(
     tools: Iterable[Tool],
     *,
@@ -514,8 +573,7 @@ def binaries_installer(
         with requests.Session() as session:
             for tool in tools:
                 name = tool["name"]
-                is_essential = tool.get("is_essential", False)
-                if flag_install_is_essential_only and not is_essential:
+                if flag_install_is_essential_only and not tool.get("is_essential", False):
                     logger.info(f"{name} is not an essential tool, skipping...")
                     continue
 
@@ -532,12 +590,7 @@ def binaries_installer(
                         failed.append(name)
                         continue
                     try:
-                        if provider == "github":
-                            release_tag = _get_latest_release_tag_from_github_api(
-                                session, tool, ctx.github_auth_header
-                            )
-                        else:
-                            release_tag = _get_latest_release_tag_from_gitlab_api(session, tool, ctx)
+                        release_tag = _latest_release_tag(session, provider, tool, ctx)
                     except RateLimitError as exc:
                         rate_limited.add(provider)
                         hint = " Set GITHUB_TOKEN to raise the limit." if provider == "github" else ""
@@ -556,63 +609,17 @@ def binaries_installer(
                 if recorded.get("entry") == state.entry_hash(tool) and recorded.get("version") == release_tag:
                     logger.info(f"{name} is already at {release_tag}, skipping...")
                     continue
-                version = release_tag.removeprefix("v")
 
-                tool_location = _resolve_location(tool.get("location"), version, ctx.install_dir)
+                tool_location = _resolve_location(
+                    tool.get("location"), release_tag.removeprefix("v"), ctx.install_dir
+                )
                 os.environ["INSTALL_LOCATION"] = str(tool_location)
-                dest_path = tool_location / name
-                if flag_install_not_exists_only and dest_path.is_file():
+                if flag_install_not_exists_only and (tool_location / name).is_file():
                     logger.info(f"{name} is already installed, skipping...")
                     continue
 
                 try:
-                    release_asset = handle_version_tags(source["release_asset"], version)
-                    asset_url = _build_release_download_url(provider, source, release_tag, release_asset)
-
-                    if provider == "github":
-                        download_headers = ctx.github_auth_header
-                    else:
-                        download_headers = _gitlab_headers(ctx, str(source.get("host", _DEFAULT_GITLAB_HOST)))
-
-                    asset_path = _download_asset(
-                        session,
-                        asset_url,
-                        release_asset,
-                        headers=download_headers,
-                        destination_dir=ctx.temp_dir,
-                    )
-
-                    checksum_asset = source.get("sha256")
-                    if checksum_asset:
-                        checksum_asset = handle_version_tags(str(checksum_asset), version)
-                        checksum_url = _build_release_download_url(
-                            provider, source, release_tag, checksum_asset
-                        )
-                        checksum_path = _download_asset(
-                            session,
-                            checksum_url,
-                            checksum_asset,
-                            headers=download_headers,
-                            destination_dir=ctx.temp_dir,
-                        )
-                        _verify_sha256(asset_path, checksum_path, release_asset)
-
-                    os.environ["RELEASE_ASSET"] = release_asset
-
-                    archive = tool.get("archive", {})
-                    if not archive:
-                        _ensure_destination_under_location(dest_path, tool_location)
-                        _move_installed_file(asset_path, dest_path, make_executable=True)
-                    else:
-                        _with_hooks(_extract_and_install_archive, tool, version)(
-                            tool,
-                            release_tag,
-                            release_asset,
-                            asset_path,
-                            temp_dir=ctx.temp_dir,
-                            install_dir=ctx.install_dir,
-                        )
-                        logger.info(f"Successfully extracted and installed {release_asset}\n")
+                    _install_tool(session, tool, provider, source, release_tag, ctx, tool_location)
                     if on_installed:
                         on_installed(tool, release_tag)
                 except (
