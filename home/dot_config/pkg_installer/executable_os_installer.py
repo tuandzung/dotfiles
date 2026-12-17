@@ -93,61 +93,38 @@ def update_repositories(os_type: str) -> None:
     logger.info("Repository update completed successfully.")
 
 
+def _succeeds(cmd: list[str]) -> bool:
+    return subprocess.run(cmd, capture_output=True, check=False).returncode == 0
+
+
 def is_package_installed_gentoo(package_name: str) -> bool:
     """Check if a package is installed on Gentoo."""
-    result = subprocess.run(
-        ["qlist", "-I", package_name],
-        capture_output=True,
-        check=False,
-    )
-    return result.returncode == 0
+    return _succeeds(["qlist", "-I", package_name])
 
 
 def is_package_installed_arch(package_name: str) -> bool:
     """Check if a package is installed on Arch Linux."""
-    result = subprocess.run(
-        ["pacman", "-Qi", package_name],
-        capture_output=True,
-        check=False,
-    )
-    return result.returncode == 0
+    return _succeeds(["pacman", "-Qi", package_name])
 
 
 def is_package_installed_macos(package_name: str, cask: bool = False) -> bool:
     """Check if a package is installed on macOS."""
-    cmd = ["brew", "list", "--cask", package_name] if cask else ["brew", "list", package_name]
-    result = subprocess.run(cmd, capture_output=True, check=False)
-    return result.returncode == 0
+    return _succeeds(["brew", "list", "--cask", package_name] if cask else ["brew", "list", package_name])
 
 
 def is_package_installed_ubuntu(package_name: str) -> bool:
     """Check if a package is installed on Ubuntu."""
-    result = subprocess.run(
-        ["dpkg", "-s", package_name],
-        capture_output=True,
-        check=False,
-    )
-    return result.returncode == 0
+    return _succeeds(["dpkg", "-s", package_name])
 
 
 def is_flatpak_app_installed(app_id: str) -> bool:
     """Check if a Flatpak app is installed system-wide."""
-    result = subprocess.run(
-        ["flatpak", "info", app_id],
-        capture_output=True,
-        check=False,
-    )
-    return result.returncode == 0
+    return _succeeds(["flatpak", "info", app_id])
 
 
 def is_package_installed_termux(package_name: str) -> bool:
     """Check if a package is installed on Termux."""
-    result = subprocess.run(
-        ["pkg", "list-installed", package_name],
-        capture_output=True,
-        check=False,
-    )
-    return result.returncode == 0
+    return _succeeds(["pkg", "list-installed", package_name])
 
 
 def _run_os_hooks(hooks: HookConfig | None, when: str) -> None:
@@ -155,134 +132,98 @@ def _run_os_hooks(hooks: HookConfig | None, when: str) -> None:
         run_hook(hooks[when])
 
 
-def install_packages_gentoo(packages: Iterable[PackageConfig], hooks: HookConfig | None) -> None:
-    """Install packages on Gentoo using emerge, handle package.use, and add overlays."""
-    packages_to_install: list[PackageConfig] = []
+def _pending(
+    packages: Iterable[PackageConfig], is_installed: Callable[[PackageConfig], bool]
+) -> list[PackageConfig]:
+    """Named packages that are not installed yet."""
+    pending: list[PackageConfig] = []
     for pkg in packages:
         name = pkg.get("name")
         if not name:
             continue
-        if is_package_installed_gentoo(name):
+        if is_installed(pkg):
             logger.info(f"Package {name} is already installed. Skipping...")
             continue
-        packages_to_install.append(pkg)
+        pending.append(pkg)
+    return pending
 
-    if not packages_to_install:
+
+def _install_each(
+    packages: Iterable[PackageConfig],
+    hooks: HookConfig | None,
+    is_installed: Callable[[PackageConfig], bool],
+    install: Callable[[str, PackageConfig], None],
+) -> None:
+    """Install the missing packages one by one, running the before/after hooks only if any are."""
+    to_install = _pending(packages, is_installed)
+    if not to_install:
         logger.info("All packages are already installed; skipping hooks.")
         return
 
     _run_os_hooks(hooks, "before")
-
-    for pkg in packages_to_install:
-        name = pkg.get("name")
-        if not name:
-            continue
-        repo = pkg.get("repo")
-        accept_keywords = pkg.get("accept_keywords", "")
-        use_flags = pkg.get("use", "")
-        base_name = name.split("/", 1)[1] if "/" in name else name
-
-        if repo:
-            logger.info(f"Adding and enabling overlay: {repo}...")
-            subprocess.run(["sudo", "eselect", "repository", "enable", repo], check=True)
-            subprocess.run(["sudo", "emerge", "--sync", repo], check=True)
-            name = f"{name}::{repo}"
-
-        if accept_keywords:
-            accept_keywords_path = f"/etc/portage/package.accept_keywords/{base_name}"
-            subprocess.run(["sudo", "mkdir", "-p", os.path.dirname(accept_keywords_path)], check=True)
-            subprocess.run(["sudo", "touch", accept_keywords_path], check=True)
-            echo_cmd = subprocess.run(["echo", accept_keywords], check=True, capture_output=True)
-            subprocess.run(["sudo", "tee", accept_keywords_path], input=echo_cmd.stdout, check=True)
-
-        if use_flags:
-            use_flags_path = f"/etc/portage/package.use/{base_name}"
-            subprocess.run(["sudo", "mkdir", "-p", os.path.dirname(use_flags_path)], check=True)
-            subprocess.run(["sudo", "touch", use_flags_path], check=True)
-            echo_cmd = subprocess.run(["echo", use_flags], check=True, capture_output=True)
-            subprocess.run(["sudo", "tee", use_flags_path], input=echo_cmd.stdout, check=True)
-
-        logger.info(f"Installing {name}...")
-        subprocess.run(
-            ["sudo", "emerge", "--ask", "n", "--quiet-build", "--noreplace", name],
-            check=True,
-        )
-
+    for pkg in to_install:
+        install(pkg["name"], pkg)
     _run_os_hooks(hooks, "after")
+
+
+def _write_root_file(path: str, content: str) -> None:
+    subprocess.run(["sudo", "mkdir", "-p", os.path.dirname(path)], check=True)
+    subprocess.run(["sudo", "touch", path], check=True)
+    echo_cmd = subprocess.run(["echo", content], check=True, capture_output=True)
+    subprocess.run(["sudo", "tee", path], input=echo_cmd.stdout, check=True)
+
+
+def _install_gentoo(name: str, pkg: PackageConfig) -> None:
+    repo = pkg.get("repo")
+    base_name = name.split("/", 1)[1] if "/" in name else name
+
+    if repo:
+        logger.info(f"Adding and enabling overlay: {repo}...")
+        subprocess.run(["sudo", "eselect", "repository", "enable", repo], check=True)
+        subprocess.run(["sudo", "emerge", "--sync", repo], check=True)
+        name = f"{name}::{repo}"
+
+    if accept_keywords := pkg.get("accept_keywords", ""):
+        _write_root_file(f"/etc/portage/package.accept_keywords/{base_name}", accept_keywords)
+    if use_flags := pkg.get("use", ""):
+        _write_root_file(f"/etc/portage/package.use/{base_name}", use_flags)
+
+    logger.info(f"Installing {name}...")
+    subprocess.run(["sudo", "emerge", "--ask", "n", "--quiet-build", "--noreplace", name], check=True)
+
+
+def install_packages_gentoo(packages: Iterable[PackageConfig], hooks: HookConfig | None) -> None:
+    """Install packages on Gentoo using emerge, handle package.use, and add overlays."""
+    _install_each(packages, hooks, lambda pkg: is_package_installed_gentoo(pkg["name"]), _install_gentoo)
+
+
+def _install_arch(name: str, _pkg: PackageConfig) -> None:
+    logger.info(f"Installing {name}...")
+    subprocess.run(["paru", "-S", "--noconfirm", "--needed", "--skipreview", name], check=True)
 
 
 def install_packages_arch(packages: Iterable[PackageConfig], hooks: HookConfig | None) -> None:
     """Install packages on Arch Linux using paru/pacman."""
-    packages_to_install: list[PackageConfig] = []
-    for pkg in packages:
-        name = pkg.get("name")
-        if not name:
-            continue
-        if is_package_installed_arch(name):
-            logger.info(f"Package {name} is already installed. Skipping...")
-            continue
-        packages_to_install.append(pkg)
+    _install_each(packages, hooks, lambda pkg: is_package_installed_arch(pkg["name"]), _install_arch)
 
-    if not packages_to_install:
-        logger.info("All packages are already installed; skipping hooks.")
-        return
 
-    _run_os_hooks(hooks, "before")
-
-    for pkg in packages_to_install:
-        name = pkg.get("name")
-        if not name:
-            continue
-
-        logger.info(f"Installing {name}...")
-        subprocess.run(
-            [
-                "paru",
-                "-S",
-                "--noconfirm",
-                "--needed",
-                "--skipreview",
-                name,
-            ],
-            check=True,
-        )
-
-    _run_os_hooks(hooks, "after")
+def _install_macos(name: str, pkg: PackageConfig) -> None:
+    if pkg.get("cask", False):
+        logger.info(f"Installing Cask package: {name}...")
+        subprocess.run(["brew", "install", "--cask", name], check=True)
+    else:
+        logger.info(f"Installing Homebrew package: {name}...")
+        subprocess.run(["brew", "install", name], check=True)
 
 
 def install_packages_macos(packages: Iterable[PackageConfig], hooks: HookConfig | None) -> None:
     """Install packages on macOS using Homebrew and Homebrew Cask."""
-    packages_to_install: list[PackageConfig] = []
-    for pkg in packages:
-        name = pkg.get("name")
-        if not name:
-            continue
-        cask = bool(pkg.get("cask", False))
-        if is_package_installed_macos(name, cask):
-            logger.info(f"Package {name} is already installed. Skipping...")
-            continue
-        packages_to_install.append(pkg)
-
-    if not packages_to_install:
-        logger.info("All packages are already installed; skipping hooks.")
-        return
-
-    _run_os_hooks(hooks, "before")
-
-    for pkg in packages_to_install:
-        name = pkg.get("name")
-        if not name:
-            continue
-        cask = bool(pkg.get("cask", False))
-
-        if cask:
-            logger.info(f"Installing Cask package: {name}...")
-            subprocess.run(["brew", "install", "--cask", name], check=True)
-        else:
-            logger.info(f"Installing Homebrew package: {name}...")
-            subprocess.run(["brew", "install", name], check=True)
-
-    _run_os_hooks(hooks, "after")
+    _install_each(
+        packages,
+        hooks,
+        lambda pkg: is_package_installed_macos(pkg["name"], bool(pkg.get("cask", False))),
+        _install_macos,
+    )
 
 
 def _install_apt_packages_ubuntu(packages: Iterable[PackageConfig]) -> None:
@@ -412,33 +353,14 @@ def install_packages_ubuntu(packages: Iterable[PackageConfig], hooks: HookConfig
     _run_os_hooks(hooks, "after")
 
 
+def _install_termux(name: str, _pkg: PackageConfig) -> None:
+    logger.info(f"Installing {name}...")
+    subprocess.run(["pkg", "install", "-y", name], check=True)
+
+
 def install_packages_termux(packages: Iterable[PackageConfig], hooks: HookConfig | None) -> None:
     """Install packages on Termux using pkg."""
-    packages_to_install: list[PackageConfig] = []
-    for pkg in packages:
-        name = pkg.get("name")
-        if not name:
-            continue
-        if is_package_installed_termux(name):
-            logger.info(f"Package {name} is already installed. Skipping...")
-            continue
-        packages_to_install.append(pkg)
-
-    if not packages_to_install:
-        logger.info("All packages are already installed; skipping hooks.")
-        return
-
-    _run_os_hooks(hooks, "before")
-
-    for pkg in packages_to_install:
-        name = pkg.get("name")
-        if not name:
-            continue
-
-        logger.info(f"Installing {name}...")
-        subprocess.run(["pkg", "install", "-y", name], check=True)
-
-    _run_os_hooks(hooks, "after")
+    _install_each(packages, hooks, lambda pkg: is_package_installed_termux(pkg["name"]), _install_termux)
 
 
 def install_packages(packages: Iterable[PackageConfig], hooks: HookConfig | None, os_type: str) -> None:
