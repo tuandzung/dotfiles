@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import logging
 import sys
 from types import ModuleType
 from typing import TYPE_CHECKING
@@ -43,7 +44,7 @@ def run_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     for t in TOOLS:
         state.record(path, states, t, "v1")
 
-    got: dict[str, object] = {}
+    got: dict[str, object] = {"failed": []}
     monkeypatch.setattr(main, "load_all_tools", lambda: TOOLS)
     monkeypatch.setattr(main, "get_os_info", lambda: {"name": "x", "shortCode": "x"})
     monkeypatch.setattr(main, "cleanup", lambda: None)
@@ -51,21 +52,22 @@ def run_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(main, "os_packages_installer", lambda _os, tools, _cb: got.update(os=tools))
     monkeypatch.setattr(main, "shell_installer", lambda tools, _cb: got.update(shell=tools))
 
-    def fake_binaries(tools: list, *, on_installed: object, install_state: object) -> None:
+    def fake_binaries(tools: list, *, on_installed: object, install_state: object) -> list[str]:
         got.update(bin=tools, install_state=install_state)
+        return got["failed"]
 
     monkeypatch.setattr(main, "binaries_installer", fake_binaries)
 
-    def run(*args: str) -> dict[str, object]:
-        assert main.main(["main.py", *args]) == 0
+    def run(*args: str, expect: int = 0) -> dict[str, object]:
+        assert main.main(["main.py", *args]) == expect
         return got
 
-    yield run, path
+    yield run, path, got
     sys.modules.pop("executable_main", None)
 
 
 def test_update_passes_only_floating_binaries(run_main) -> None:
-    run, path = run_main
+    run, path, _got = run_main
 
     got = run("--update")
 
@@ -76,9 +78,31 @@ def test_update_passes_only_floating_binaries(run_main) -> None:
 
 
 def test_plain_run_skips_unchanged_floating_binary(run_main) -> None:
-    run, path = run_main
+    run, path, _got = run_main
 
     got = run()
 
     assert got["bin"] == []
     assert got["install_state"] == state.load(path, TOOLS)
+
+
+def test_failed_binary_with_changed_entry_exits_1(run_main, caplog: pytest.LogCaptureFixture) -> None:
+    run, path, got = run_main
+    path.write_text("{}")  # every entry is new
+    got["failed"] = ["fd"]
+
+    with caplog.at_level(logging.ERROR):
+        run(expect=1)
+
+    assert any("fd" in r.getMessage() for r in caplog.records if r.levelno == logging.ERROR)
+
+
+def test_failed_update_only_binary_warns_and_exits_0(run_main, caplog: pytest.LogCaptureFixture) -> None:
+    run, _path, got = run_main
+    got["failed"] = ["fd"]
+
+    with caplog.at_level(logging.WARNING):
+        run("--update")
+
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR] == []
+    assert any("fd" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)

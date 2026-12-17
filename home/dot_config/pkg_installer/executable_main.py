@@ -26,6 +26,7 @@ def main(argv: list[str]) -> int:
     state_path = state.state_path()
     states = state.load(state_path, all_tools)
     state.save(state_path, states)
+    changed = {tool["name"] for tool in state.pending(states, all_tools)}
     tools = state.pending(states, all_tools, update=args.update)
     logger.info(f"{len(tools)} of {len(all_tools)} tools to check or install ({state_path})")
 
@@ -41,10 +42,17 @@ def main(argv: list[str]) -> int:
     detected_os = os_info.get("shortCode")
 
     os_packages_installer(detected_os, tools_os, on_installed)
-    binaries_installer(tools_bin, on_installed=on_installed, install_state=states)
+    failed = binaries_installer(tools_bin, on_installed=on_installed, install_state=states)
     shell_installer(tools_shell, on_installed)
 
     cleanup()
+    # A failed tool whose entry changed must fail the run, so chezmoi retries the script;
+    # one pending only for --update is just a warning.
+    if blocking := [name for name in failed if name in changed]:
+        logger.error(f"Not installed, will retry on the next run: {', '.join(blocking)}")
+        return 1
+    if failed:
+        logger.warning(f"Could not check or update: {', '.join(failed)}")
     logger.info("All tools downloaded and installed.")
     return 0
 
