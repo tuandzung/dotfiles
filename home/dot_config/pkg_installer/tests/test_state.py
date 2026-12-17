@@ -74,3 +74,14 @@ def test_update_makes_only_floating_binaries_pending(tmp_path: Path) -> None:
 
     changed = {**pinned, "is_essential": True}
     assert state.pending(states, [changed, os_tool]) == [changed]
+
+
+def test_malformed_values_are_dropped(tmp_path: Path) -> None:
+    path = tmp_path / "state.json"
+    path.write_text('{"fd": null, "bat": 3, "rg": ["x"], "ok": {"entry": "abc"}}')
+    tools = [{"name": n} for n in ("fd", "bat", "rg", "ok")]
+
+    states = state.load(path, tools)
+
+    assert states == {"ok": {"entry": "abc"}}
+    assert state.pending(states, tools) == tools

@@ -50,7 +50,7 @@ def load(path: Path, tools: list[Tool]) -> dict[str, dict[str, str]]:
     return {
         name: {"entry": value} if isinstance(value, str) else value
         for name, value in recorded.items()
-        if name in names
+        if name in names and isinstance(value, str | dict)
     }
 
 
