@@ -106,6 +106,7 @@ class InstallerContext:
     temp_dir: Path
     github_auth_header: Mapping[str, str]
     gitlab_token: str | None
+    gitlab_host: str | None = None
 
 
 _LAST_TEMP_DIR: Path | None = None
@@ -125,10 +126,34 @@ def _make_github_auth_header(username: str | None, token: str | None) -> Mapping
     return {"Authorization": f"Basic {encoded_credentials}"}
 
 
-def _gitlab_headers(gitlab_token: str | None) -> dict[str, str]:
-    if not gitlab_token:
+_DEFAULT_GITLAB_HOST = "https://gitlab.com"
+
+
+def _origin(host: str) -> tuple[str, str, int | None] | None:
+    """Normalise a host URL (or bare hostname, taken as https) to (scheme, hostname, port)."""
+    host = host.strip()
+    if "://" not in host:
+        host = f"https://{host}"
+    try:
+        parts = urlsplit(host)
+        port = parts.port
+    except ValueError:
+        return None
+    if not parts.hostname:
+        return None
+    scheme = parts.scheme.lower()
+    return scheme, parts.hostname.lower(), port or {"http": 80, "https": 443}.get(scheme)
+
+
+def _gitlab_headers(ctx: InstallerContext, tool_host: str) -> dict[str, str]:
+    """Return the GitLab token header only when `tool_host` is the instance GITLAB_HOST names."""
+    if not ctx.gitlab_token:
         return {}
-    return {"PRIVATE-TOKEN": gitlab_token}
+    token_origin = _origin(ctx.gitlab_host or _DEFAULT_GITLAB_HOST)
+    if token_origin is None or token_origin != _origin(tool_host):
+        logger.debug(f"GitLab token withheld: {tool_host} is not the GITLAB_HOST instance")
+        return {}
+    return {"PRIVATE-TOKEN": ctx.gitlab_token}
 
 
 def _cleanup_temp_dir(temp_dir: Path) -> None:
@@ -187,15 +212,15 @@ def _get_latest_release_tag_from_github_api(
 
 
 def _get_latest_release_tag_from_gitlab_api(
-    session: requests.Session, tool: Tool, gitlab_token: str | None
+    session: requests.Session, tool: Tool, ctx: InstallerContext
 ) -> str:
     gitlab = tool["gitlab"]
     repo = gitlab["repo"]
-    host = gitlab.get("host", "https://gitlab.com").rstrip("/")
+    host = gitlab.get("host", _DEFAULT_GITLAB_HOST).rstrip("/")
 
     params = urlencode({"per_page": 1, "order_by": "released_at", "sort": "desc"})
     releases_url = f"{host}/api/v4/projects/{quote_plus(repo, safe='')}/releases?{params}"
-    response = _get_same_origin(session, releases_url, _gitlab_headers(gitlab_token))
+    response = _get_same_origin(session, releases_url, _gitlab_headers(ctx, host))
     if _is_rate_limited(response):
         raise RateLimitError("GitLab rate limit reached")
     if response.status_code != 200:
@@ -515,9 +540,7 @@ def binaries_installer(
                                 session, tool, ctx.github_auth_header
                             )
                         else:
-                            release_tag = _get_latest_release_tag_from_gitlab_api(
-                                session, tool, ctx.gitlab_token
-                            )
+                            release_tag = _get_latest_release_tag_from_gitlab_api(session, tool, ctx)
                     except RateLimitError as exc:
                         rate_limited.add(provider)
                         hint = " Set GITHUB_TOKEN to raise the limit." if provider == "github" else ""
@@ -552,7 +575,7 @@ def binaries_installer(
                     if provider == "github":
                         download_headers = ctx.github_auth_header
                     else:
-                        download_headers = _gitlab_headers(ctx.gitlab_token)
+                        download_headers = _gitlab_headers(ctx, str(source.get("host", _DEFAULT_GITLAB_HOST)))
 
                     asset_path = _download_asset(
                         session,
@@ -626,6 +649,7 @@ def _build_context() -> InstallerContext:
     github_username = os.getenv("GITHUB_USERNAME") or os.getenv("GITHUB_API_USERNAME")
     github_token = os.getenv("GITHUB_TOKEN") or os.getenv("GITHUB_API_TOKEN")
     gitlab_token = os.getenv("GITLAB_TOKEN")
+    gitlab_host = os.getenv("GITLAB_HOST")
 
     return InstallerContext(
         install_dir=install_dir,
@@ -633,6 +657,7 @@ def _build_context() -> InstallerContext:
         temp_dir=temp_dir,
         github_auth_header=_make_github_auth_header(github_username, github_token),
         gitlab_token=gitlab_token,
+        gitlab_host=gitlab_host,
     )
 
 

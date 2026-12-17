@@ -1,19 +1,17 @@
 from __future__ import annotations
 
+import dataclasses
 import io
 import logging
 from base64 import b64encode
+from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
 
 import pytest
 import requests
 
 import executable_binary_installer as installer
 import state
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 class FakeSession:
@@ -23,6 +21,7 @@ class FakeSession:
         self.answers = answers
         self.headers = headers or {}
         self.urls: list[str] = []
+        self.request_headers: list[dict[str, str]] = []
 
     def __enter__(self) -> FakeSession:
         return self
@@ -33,8 +32,9 @@ class FakeSession:
     def get_redirect_target(self, _response: object) -> None:
         return None
 
-    def get(self, url: str, **_kwargs: object) -> SimpleNamespace:
+    def get(self, url: str, **kwargs: object) -> SimpleNamespace:
         self.urls.append(url)
+        self.request_headers.append(dict(kwargs.get("headers") or {}))
         status, tag = next(v for k, v in self.answers.items() if k in url)
         body = {"tag_name": tag}
         return SimpleNamespace(
@@ -398,9 +398,15 @@ def test_gitlab_lookup_drops_token_after_leaving_origin(location: str, kept: boo
     session.mount("https://", adapter)
 
     gitlab_tool = {"gitlab": {"repo": "o/glab", "host": "https://gitlab.example"}}
-    tag = installer._get_latest_release_tag_from_gitlab_api(
-        session, gitlab_tool, "dummy-token"
-    )  # not a real token
+    ctx = installer.InstallerContext(
+        install_dir=Path("."),
+        man_dir=Path("."),
+        temp_dir=Path("."),
+        github_auth_header={},
+        gitlab_token="dummy-token",  # not a real token
+        gitlab_host="https://gitlab.example",
+    )
+    tag = installer._get_latest_release_tag_from_gitlab_api(session, gitlab_tool, ctx)
 
     assert tag == "v1"
     first, second = adapter.hops
@@ -408,3 +414,79 @@ def test_gitlab_lookup_drops_token_after_leaving_origin(location: str, kept: boo
     assert ("PRIVATE-TOKEN" in second[1]) is kept
     assert first[0].count("per_page=1") == 1
     assert "?" not in second[0]  # params ride on the first hop only
+
+
+def _gitlab_ctx(
+    host: str | None, token: str | None = "dummy-token"
+) -> installer.InstallerContext:  # not a real token
+    return installer.InstallerContext(
+        install_dir=Path(),
+        man_dir=Path(),
+        temp_dir=Path(),
+        github_auth_header={},
+        gitlab_token=token,
+        gitlab_host=host,
+    )
+
+
+@pytest.mark.parametrize(
+    ("gitlab_host", "tool_host", "sent"),
+    [
+        ("https://gitlab.example.com", "https://gitlab.example.com", True),
+        ("https://GitLab.Example.com", "https://gitlab.example.com", True),
+        ("https://gitlab.example.com/", "https://gitlab.example.com", True),
+        ("https://gitlab.example.com/some/path", "https://gitlab.example.com", True),
+        ("gitlab.example.com", "https://gitlab.example.com", True),
+        ("https://gitlab.example.com:443", "https://gitlab.example.com", True),
+        ("https://gitlab.example.com", "https://gitlab.example.com:443/", True),
+        (None, "https://gitlab.com", True),
+        ("", "https://gitlab.com", True),
+        (None, "https://gitlab.example.com", False),
+        ("https://gitlab.example.com", "https://gitlab.com", False),
+        ("https://gitlab.example.com", "http://gitlab.example.com", False),
+        ("http://gitlab.example.com", "https://gitlab.example.com", False),
+        ("https://gitlab.example.com", "https://gitlab.example.com:8443", False),
+    ],
+)
+def test_gitlab_token_only_for_matching_host(gitlab_host: str | None, tool_host: str, sent: bool) -> None:
+    headers = installer._gitlab_headers(_gitlab_ctx(gitlab_host), tool_host)
+
+    assert headers == ({"PRIVATE-TOKEN": "dummy-token"} if sent else {})  # not a real token
+
+
+def test_gitlab_headers_empty_without_token() -> None:
+    assert installer._gitlab_headers(_gitlab_ctx(None, token=None), "https://gitlab.com") == {}
+
+
+def test_build_context_reads_gitlab_host(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("GITLAB_TOKEN", "dummy-token")  # not a real token
+    monkeypatch.setenv("GITLAB_HOST", "https://gitlab.example.com")
+    monkeypatch.setenv("GITHUB_TOKEN", "dummy-gh-token")  # not a real token
+    monkeypatch.delenv("GITHUB_API_TOKEN", raising=False)
+    monkeypatch.setenv("GITHUB_USERNAME", "dummy-user")
+    monkeypatch.delenv("GITHUB_API_USERNAME", raising=False)
+
+    ctx = installer._build_context()
+    installer.cleanup()
+
+    assert ctx.gitlab_host == "https://gitlab.example.com"
+
+
+@pytest.mark.parametrize(
+    ("gitlab_host", "sent"),
+    [("https://gitlab.example.com", False), ("https://gitlab.com", True), (None, True)],
+)
+def test_gitlab_tool_token_follows_gitlab_host(
+    env: SimpleNamespace, gitlab_host: str | None, sent: bool
+) -> None:
+    env.ctx = dataclasses.replace(
+        env.ctx, gitlab_token="dummy-token", gitlab_host=gitlab_host
+    )  # not a real token
+    gl = tool("gl", "gitlab")
+    session = FakeSession({"o%2Fgl": (200, "v1")})
+
+    run(env, session, [gl], {}, [])
+
+    assert session.urls
+    assert all(("PRIVATE-TOKEN" in h) is sent for h in session.request_headers)
