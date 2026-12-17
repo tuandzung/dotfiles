@@ -1,37 +1,61 @@
-#!/bin/bash
-set -Eeuo pipefail
+#!/usr/bin/env bash
+# @file tep_binary
+# @brief Install the binary tools of the pkg_installer tool list
+# @description Runs the package installer's binary installer in its virtualenv,
+# always with `--update`: a tool already at its latest release is skipped, and
+# every install is recorded in the install state, as `main.py --update` does.
+# Reached through the `~/.local/bin/tep_binary` link, so the library is found
+# from the real path of this file.
+SCRIPT_DIR="$(dirname "$(realpath "${BASH_SOURCE[0]}")")"
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=../lib/dybatpho/init.sh
+. "${SCRIPT_DIR}/../lib/dybatpho/init.sh" --modules cli || exit 1
+dybatpho::register_common_handlers
 
-RUNTIME_DIR="$HOME/.config/pkg_installer"
-source $RUNTIME_DIR/.venv/bin/activate
+RUNTIME_DIR="${HOME}/.config/pkg_installer"
+# A username makes the installer send GITHUB_TOKEN as basic auth.
+export GITHUB_API_USERNAME="${GITHUB_API_USERNAME:-tuandzung}"
 
-_usage() {
-  echo "$0 usage:" && grep -E " \w) #" "$0" | sed -e 's/\(.\)) #/-\1/g'
-  exit 0
+#######################################
+# @description Run the binary installer with the parsed options
+# @noargs
+#######################################
+# dyshellint disable=SC2154 TOOL, NOT_EXISTS_ONLY and ESSENTIAL_ONLY are set by the option parser
+function _main {
+  local venv="${RUNTIME_DIR}/.venv/bin/activate"
+  dybatpho::is readable "${venv}" || dybatpho::die "No virtualenv at ${venv}; run 'uv sync' in ${RUNTIME_DIR}"
+  # shellcheck source=/dev/null
+  . "${venv}" || dybatpho::die "Could not activate ${venv}"
+
+  local -a args=(--update)
+  dybatpho::is true "${NOT_EXISTS_ONLY}" && args+=(--not-exists-only)
+  dybatpho::is true "${ESSENTIAL_ONLY}" && args+=(--essential-only)
+  [[ -n "${TOOL}" ]] && args+=(--tool "${TOOL}")
+  python "${RUNTIME_DIR}/binary_installer.py" "${args[@]}"
 }
 
-export GITHUB_API_USERNAME=${GITHUB_API_USERNAME:-tuandzung}
-export GITHUB_API_TOKEN=${GITHUB_API_TOKEN:-}
-
-_parse_args() {
-  while getopts ":hnedt:" arg; do
-    case $arg in
-      n) # Update only not existed tool
-        export FLAG_INSTALL_NOT_EXISTS_ONLY=true
-        ;;
-      e) # Update only essential tool
-        export FLAG_INSTALL_IS_ESSENTIAL_ONLY=true
-        ;;
-      h) # Display help
-        _usage
-        ;;
-      t) # Only one specific tool
-        TOOL=$OPTARG
-        ;;
-      *) ;;
-    esac
-  done
+#######################################
+# @description Print the dotfiles commit this script runs from
+# @noargs
+# @stdout The short commit, with `-dirty` when the checkout has changes
+#######################################
+function _version {
+  git -C "${SCRIPT_DIR}" describe --always --dirty
 }
 
-TOOL=
-_parse_args "$@"
-python "$RUNTIME_DIR/binary_installer.py" --update "$TOOL"
+#######################################
+# @description Spec of the command line
+# @noargs
+#######################################
+function _spec_main {
+  dybatpho::opts::setup "Install the binary tools of the pkg_installer tool list" - action:"_main"
+  dybatpho::opts::param "Install only this tool" TOOL --tool -t init:=""
+  dybatpho::opts::flag "Install only the tools not installed yet" NOT_EXISTS_ONLY --not-exists-only -n \
+    on:true off:false init:="false"
+  dybatpho::opts::flag "Install only the essential tools" ESSENTIAL_ONLY --essential-only -e \
+    on:true off:false init:="false"
+  dybatpho::opts::disp "Show version" --version action:"_version"
+  dybatpho::opts::disp "Show help" --help -h action:"dybatpho::generate_help _spec_main"
+}
+
+dybatpho::generate_from_spec _spec_main "$@"
