@@ -119,13 +119,23 @@ def _gitlab_headers(gitlab_token: str | None) -> dict[str, str]:
 def _cleanup_temp_dir(temp_dir: Path) -> None:
     shutil.rmtree(temp_dir, ignore_errors=True)
 
+def _is_rate_limited(response: Any) -> bool:
+    """A 429 is a rate limit; a 403 only when it says so (no quota left, or Retry-After)."""
+    if response.status_code == 429:
+        return True
+    headers = response.headers
+    return response.status_code == 403 and (
+        headers.get("X-RateLimit-Remaining") == "0" or "Retry-After" in headers
+    )
+
+
 def _get_latest_release_tag_from_github_api(
     session: requests.Session, tool: Tool, github_auth_header: Mapping[str, str]
 ) -> str:
     repo = tool["github"]["repo"]
     github_api_url = f"https://api.github.com/repos/{repo}/releases/latest"
     response = session.get(github_api_url, headers=github_auth_header)
-    if response.status_code in (403, 429):
+    if _is_rate_limited(response):
         raise RateLimitError("GitHub rate limit reached")
     if response.status_code != 200:
         raise RuntimeError(f"Failed to fetch GitHub release information: {response.status_code}")
@@ -145,7 +155,7 @@ def _get_latest_release_tag_from_gitlab_api(
     releases_url = f"{host}/api/v4/projects/{quote_plus(repo, safe='')}/releases"
     params = {"per_page": 1, "order_by": "released_at", "sort": "desc"}
     response = session.get(releases_url, headers=_gitlab_headers(gitlab_token), params=params)
-    if response.status_code in (403, 429):
+    if _is_rate_limited(response):
         raise RateLimitError("GitLab rate limit reached")
     if response.status_code != 200:
         raise RuntimeError(f"Failed to fetch GitLab release information: {response.status_code}")

@@ -18,8 +18,9 @@ if TYPE_CHECKING:
 class FakeSession:
     """Answers release lookups from a {url fragment: (status, tag)} map."""
 
-    def __init__(self, answers: dict[str, tuple[int, str]]) -> None:
+    def __init__(self, answers: dict[str, tuple[int, str]], headers: dict[str, str] | None = None) -> None:
         self.answers = answers
+        self.headers = headers or {}
         self.urls: list[str] = []
 
     def __enter__(self) -> FakeSession:
@@ -32,7 +33,9 @@ class FakeSession:
         self.urls.append(url)
         status, tag = next(v for k, v in self.answers.items() if k in url)
         body = {"tag_name": tag}
-        return SimpleNamespace(status_code=status, json=lambda: [body] if "/api/v4/" in url else body)
+        return SimpleNamespace(
+            status_code=status, headers=self.headers, json=lambda: [body] if "/api/v4/" in url else body
+        )
 
 
 @pytest.fixture
@@ -116,7 +119,9 @@ def test_lookup_failure_keeps_tool_and_continues(env: SimpleNamespace) -> None:
 
 def test_rate_limit_stops_provider_queries(env: SimpleNamespace) -> None:
     fd, bat, gl = tool("fd"), tool("bat"), tool("gl", "gitlab")
-    session = FakeSession({"o/fd": (403, ""), "o/bat": (200, "v1"), "o%2Fgl": (200, "v9")})
+    session = FakeSession(
+        {"o/fd": (403, ""), "o/bat": (200, "v1"), "o%2Fgl": (200, "v9")}, {"X-RateLimit-Remaining": "0"}
+    )
     installed: list = []
 
     run(env, session, [fd, bat, gl], {}, installed)
@@ -163,7 +168,7 @@ def test_rate_limit_warns_once_and_names_token(
     tools = [tool("fd"), tool("bat"), tool("rg")]
 
     with caplog.at_level(logging.INFO):
-        run(env, FakeSession({"o/fd": (403, "")}), tools, {}, [])
+        run(env, FakeSession({"o/fd": (403, "")}, {"X-RateLimit-Remaining": "0"}), tools, {}, [])
 
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
@@ -188,3 +193,25 @@ def test_changed_entry_reinstalls_at_same_tag(env: SimpleNamespace) -> None:
 
     assert env.downloads == ["fd"]
     assert installed == [("fd", "v2")]
+
+
+def test_403_with_retry_after_stops_the_provider(env: SimpleNamespace) -> None:
+    fd, bat = tool("fd"), tool("bat")
+    session = FakeSession({"o/fd": (403, ""), "o/bat": (200, "v1")}, {"Retry-After": "60"})
+
+    run(env, session, [fd, bat], {}, [])
+
+    assert not any("o/bat" in url for url in session.urls)
+
+
+def test_bare_403_warns_for_that_tool_only(env: SimpleNamespace, caplog: pytest.LogCaptureFixture) -> None:
+    fd, bat = tool("fd"), tool("bat")
+    session = FakeSession({"o/fd": (403, ""), "o/bat": (200, "v1")})
+    installed: list = []
+
+    with caplog.at_level(logging.WARNING):
+        run(env, session, [fd, bat], {}, installed)
+
+    assert installed == [("bat", "v1")]
+    assert [r.getMessage() for r in caplog.records if "fd" in r.getMessage()]
+    assert not any("rate limit" in r.getMessage() for r in caplog.records)
