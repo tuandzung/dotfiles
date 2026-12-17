@@ -26,11 +26,9 @@ def handle_version_tags(s: str, version: str) -> str:
 
 def load_all_tools() -> list[dict[str, Any]]:
     with open(f"{Path.home()}/.config/pkg_installer/tools.yaml") as f:
-        tools = list(yaml.safe_load(f) or [])
-
-    return tools
+        # A tool template that renders nothing on this OS leaves a null entry.
+        return [tool for tool in yaml.safe_load(f) or [] if tool]
 
 def get_os_info() -> dict[str, str]:
     with open(f"{Path.home()}/.config/pkg_installer/os_info.yaml") as f:
         return yaml.safe_load(f) or {}
-
