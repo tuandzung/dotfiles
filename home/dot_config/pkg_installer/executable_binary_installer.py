@@ -103,8 +103,10 @@ def _ensure_dir(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
 
 def _make_github_auth_header(username: str | None, token: str | None) -> Mapping[str, str]:
-    if not username or not token:
+    if not token:
         return {}
+    if not username:
+        return {"Authorization": f"Bearer {token}"}
     credentials = f"{username}:{token}"
     encoded_credentials = b64encode(credentials.encode("utf-8")).decode("utf-8")
     return {"Authorization": f"Basic {encoded_credentials}"}

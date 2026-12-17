@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from base64 import b64encode
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
@@ -116,3 +117,13 @@ def test_rate_limit_stops_provider_queries(env: SimpleNamespace) -> None:
 
     assert not any("o/bat" in url for url in session.urls)
     assert installed == [("gl", "v9")]
+
+
+def test_github_auth_header_cases() -> None:
+    dummy = "dummy-token"  # not a real token
+    basic = installer._make_github_auth_header("user", dummy)["Authorization"]
+
+    assert basic == "Basic " + b64encode(f"user:{dummy}".encode()).decode()
+    assert installer._make_github_auth_header(None, dummy) == {"Authorization": f"Bearer {dummy}"}
+    assert installer._make_github_auth_header("user", None) == {}
+    assert installer._make_github_auth_header(None, None) == {}
