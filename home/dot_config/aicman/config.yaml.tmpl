@@ -1,0 +1,46 @@
+{{- /*
+  aicman (github.com/tuandzung/aicman): one declarative config for the MCP
+  servers and settings of every AI coding Harness, in the shape of a rendered
+  dyai config (aicman ADR-0001). Everything comes from the shared partial
+  ai/ai-data.yaml.tmpl, which Claude's settings.json and the MCP register
+  hook also read, so the three never drift.
+  aicman implements global.mcp today. The other sections keep dyai's shape;
+  aicman warns once about each and ignores it until it implements them.
+*/ -}}
+{{- $d := fromYaml (includeTemplate "ai/ai-data.yaml.tmpl" .) -}}
+version: 1
+global:
+  # MCP servers registered into every MCP-capable Harness, in its own format.
+  mcp:
+{{ $d.mcp | toYaml | trim | indent 4 }}
+  # Shared settings translated into each Harness's settings file.
+  policy:
+{{ $d.policy | toYaml | trim | indent 4 }}
+# Roots whose mise config moves a Harness home (CLAUDE_CONFIG_DIR, ...): the
+# same setup goes into each moved home. Read off the raw mise sources, never
+# their render, which would decrypt.
+{{- $work := joinPath .chezmoi.sourceDir "Working" }}
+{{- $contexts := list }}
+{{- range $f := concat (glob (joinPath $work "*" "*" "dot_mise.toml.tmpl")) (glob (joinPath $work "*" "*" "*" "dot_mise.toml.tmpl")) }}
+{{-   if regexMatch "(?m)^(CLAUDE_CONFIG_DIR|COPILOT_HOME|CODEX_HOME|OPENCODE_CONFIG) =" (include $f) }}
+{{-     $contexts = append $contexts (printf "~/Working/%s" ($f | dir | trimPrefix (printf "%s/" $work))) }}
+{{-   end }}
+{{- end }}
+{{- /* toJson, not a block list: with no context it must stay [], not null */}}
+contexts: {{ $contexts | toJson }}
+agents:
+  claude:
+    marketplaces:
+{{ $d.marketplaces | toYaml | trim | indent 6 }}
+    plugins:
+{{- range $d.plugins }}
+      - {{ . }}
+{{- end }}
+    # Installed but off globally; a project's settings switch them on.
+    optional_plugins:
+{{- range $d.optional_plugins }}
+      - {{ . }}
+{{- end }}
+    # Claude's own name for each abstract model tier.
+    model_tiers:
+{{ $d.model_tiers | toYaml | trim | indent 6 }}
