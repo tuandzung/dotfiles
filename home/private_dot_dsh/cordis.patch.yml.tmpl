@@ -1,0 +1,38 @@
+{{- /*
+  DeepSeek Harness home patch layer, applied after the profile bundles.
+
+  The profile's own cordis.patch.yml (profiles/dsh-tui/) is owned by dsh and
+  holds the provider config, so it is not managed here. This file is the
+  harness-home layer ($DSH_HOME/cordis.patch.yml) instead.
+
+  A patch row with `id:` replaces its config wholesale instead of merging it,
+  so nothing here patches an existing row (the sandbox policy, say): only new
+  rows are inserted.
+
+  Rows: the Claude-format hooks bridge (hooks.json next to this file) and one
+  MCP client per server in the mcp: map of ai/ai-data.yaml.tmpl, so a server
+  added there shows up here. Each row is one JSON object, which is valid YAML
+  flow syntax, so no value needs hand-quoting. Instructions and skills are not
+  enabled here: the dsh-tui profile already reads AGENTS.md and ~/.agents/skills.
+*/ -}}
+{{- $d := fromYaml (includeTemplate "ai/ai-data.yaml.tmpl" .) -}}
+{{- $rows := list (dict
+      "id" "hooks-claude-code"
+      "name" "@deepseek-ai/dsh-hooks-claude-code"
+      "config" (dict "configPath" (joinPath .chezmoi.homeDir ".dsh/hooks.json"))) -}}
+{{- range $name, $s := $d.mcp -}}
+{{-   $rows = append $rows (dict
+        "id" (printf "mcp-%s" $name)
+        "name" "@deepseek-ai/dsh-mcp-client"
+        "config" (dict
+          "serverName" $name
+          "transport" "stdio"
+          "command" $s.command
+          "args" $s.args
+          "env" ($s.env | default dict)
+          "toolLoading" "on-demand")) -}}
+{{- end -}}
+- insert:
+{{- range $rows }}
+    - {{ toJson . }}
+{{- end }}
