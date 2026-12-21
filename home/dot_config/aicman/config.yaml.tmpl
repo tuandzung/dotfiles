@@ -16,14 +16,28 @@ global:
   # Shared settings translated into each Harness's settings file.
   policy:
 {{ $d.policy | toYaml | trim | indent 4 }}
-# Roots whose mise config moves a Harness home (CLAUDE_CONFIG_DIR, ...): the
-# same setup goes into each moved home. Read off the raw mise sources, never
-# their render, which would decrypt.
+# Relocated Harness homes (aicman ADR-0004): one {harness, home} entry for each
+# mise env var that moves a Harness home, so the same setup goes into each moved
+# home. CLAUDE_CONFIG_DIR, CODEX_HOME and OPENCODE_CONFIG_DIR name the home
+# itself; GEMINI_CLI_HOME names the parent of .gemini. Read off the raw mise
+# sources, never their render, which would decrypt. A value that is not an
+# absolute or ~/ path (after mise's config_root becomes the work root) fails the
+# render.
 {{- $work := joinPath .chezmoi.sourceDir "Working" }}
+{{- $harness := dict "CLAUDE_CONFIG_DIR" "claude" "CODEX_HOME" "codex" "GEMINI_CLI_HOME" "gemini" "OPENCODE_CONFIG_DIR" "opencode" }}
 {{- $contexts := list }}
 {{- range $f := concat (glob (joinPath $work "*" "*" "dot_mise.toml.tmpl")) (glob (joinPath $work "*" "*" "*" "dot_mise.toml.tmpl")) }}
-{{-   if regexMatch "(?m)^(CLAUDE_CONFIG_DIR|COPILOT_HOME|CODEX_HOME|OPENCODE_CONFIG) =" (include $f) }}
-{{-     $contexts = append $contexts (printf "~/Working/%s" ($f | dir | trimPrefix (printf "%s/" $work))) }}
+{{-   $root := printf "~/Working/%s" ($f | dir | trimPrefix (printf "%s/" $work)) }}
+{{-   range $line := splitList "\n" (include $f) }}
+{{-     if regexMatch "^(CLAUDE_CONFIG_DIR|CODEX_HOME|GEMINI_CLI_HOME|OPENCODE_CONFIG_DIR) =" $line }}
+{{-       $kv := splitList " = " $line }}
+{{-       $home := index $kv 1 | trim | trimAll "\"" | replace "{{ \"{{config_root}}\" }}" $root }}
+{{-       if not (or (hasPrefix "/" $home) (hasPrefix "~/" $home)) }}
+{{-         fail (printf "aicman contexts: %s: unsupported value in %q" $f $line) }}
+{{-       end }}
+{{-       if eq (index $kv 0) "GEMINI_CLI_HOME" }}{{ $home = printf "%s/.gemini" $home }}{{ end }}
+{{-       $contexts = append $contexts (dict "harness" (index $harness (index $kv 0)) "home" $home) }}
+{{-     end }}
 {{-   end }}
 {{- end }}
 {{- /* toJson, not a block list: with no context it must stay [], not null */}}
