@@ -5,6 +5,12 @@
   holds the provider config, so it is not managed here. This file is the
   harness-home layer ($DSH_HOME/cordis.patch.yml) instead.
 
+  The hooks bridge and its peer are not part of any bundle; install them into
+  each profile that should run hooks (a profile without them warns at boot
+  that the row did not activate, and runs with no dcg guard):
+    dsh plugin --profile dsh-tui add @deepseek-ai/dsh-hooks-claude-code@0.3.0-rc.4 \
+      @deepseek-ai/dsh-hook-protocol@0.3.0-rc.4
+
   A patch row with `id:` replaces its config wholesale instead of merging it,
   so nothing here patches an existing row (the sandbox policy, say): only new
   rows are inserted.
