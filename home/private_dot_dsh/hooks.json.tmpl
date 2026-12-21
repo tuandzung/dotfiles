@@ -1,0 +1,23 @@
+{{- /*
+  Claude-format hooks for the DeepSeek Harness, read by the
+  @deepseek-ai/dsh-hooks-claude-code bridge (see cordis.patch.yml). dsh-only:
+  the bridge matches on dsh's own tool names (bash, edit, write).
+
+  Not ported, on purpose:
+  - rtk PreToolUse hook: the bridge ignores updatedInput.
+  - verify-on-stop: no transcript_path and stop_hook_active is always false,
+    so it would loop.
+  - route-agent, laya, log-tool: Claude subagent model routing and logging.
+  - worktree hooks, Notification, PermissionRequest, statusLine: dsh has no
+    such events.
+  - SessionStart AGENTS.md cat: dsh loads AGENTS.md natively.
+  - Claude permission allow/ask/deny lists and sandbox denyRead/denyWrite: dsh
+    has only sandbox modes and ask/never; a secret path guard is a separate
+    follow-up task.
+*/ -}}
+{{- $notify := includeTemplate "ai/notify-hook.sh.tmpl" (dict "title" "DeepSeek Harness" "body" "Task finished!" "icon" "dialog-information" "sound" "complete") | trim -}}
+{{- $lint := printf "bash %s" (joinPath .chezmoi.homeDir ".claude/hooks/lint-shell.sh") -}}
+{{- dict "hooks" (dict
+      "PreToolUse" (list (dict "matcher" "bash" "hooks" (list (dict "type" "command" "command" "dcg"))))
+      "PostToolUse" (list (dict "matcher" "edit|write" "hooks" (list (dict "type" "command" "command" $lint "timeout" 60))))
+      "Stop" (list (dict "hooks" (list (dict "type" "command" "command" $notify))))) | toPrettyJson }}
