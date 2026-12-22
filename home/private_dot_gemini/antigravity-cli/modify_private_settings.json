@@ -11,8 +11,10 @@
 
   Rules are `action(target)`. A command target is a word prefix, or one
   anchored regex per word after `regex:`; a file target is an absolute path
-  covering everything below it, with no glob. A path rule that needs a glob is
-  left to the guard hook (config/hooks/guard.sh), which reads the same list.
+  covering everything below it, with no glob. A path rule that needs a glob (*.age,
+  .env, .envrc, secrets/data) has no form here. The guard hook
+  (config/hooks/guard.sh) refuses those to the file tools; in a shell command
+  it only prompts when one is named, and nothing in the sandbox blocks them.
   The sandbox takes its mounts and its network allowlist from these rules too.
 
   Not ported: excludedCommands (a command that must leave the sandbox asks),
@@ -32,11 +34,11 @@
 {{-     $target := $rule | regexFind "\\(.*\\)$" | trimPrefix "(" | trimSuffix ")" }}
 {{-     if hasPrefix "Bash(" $rule }}
 {{-       $words := $target | trimSuffix ":*" | trimSuffix " *" }}
-{{-       $out = append $out (printf "command(%s)" (trimSuffix "*" $words)) }}
 {{- /* A star glued to a word (`chezmoi -*`) matches any ending of it. */}}
 {{-       if hasSuffix "*" $words }}
-{{-         $out = append $out (printf "command(regex:%s.*)" (trimSuffix "*" $words | regexQuoteMeta)) }}
+{{-         $words = printf "regex:%s.*" (trimSuffix "*" $words | regexQuoteMeta) }}
 {{-       end }}
+{{-       $out = append $out (printf "command(%s)" $words) }}
 {{-     else if hasPrefix "mcp__" $rule }}
 {{-       $out = append $out (printf "mcp(%s)" (trimPrefix "mcp__" $rule | replace "__" "/")) }}
 {{-     else if regexMatch "^(Read|Edit)\\(" $rule }}
@@ -51,7 +53,12 @@
 {{-   $_ := set $rules $kind $out }}
 {{- end -}}
 
-{{- /* The sandbox lists: [Claude list, action, Antigravity list]. */ -}}
+{{- /*
+  The sandbox lists: [Claude list, action, Antigravity list].
+  The CLI turns its sandbox off where user namespaces are restricted. Before
+  enabling them, check that `git status` run by the agent in the checkout does
+  not show secrets/, denied here but tracked, as deleted.
+*/ -}}
 {{- $fs := $claude.sandbox.filesystem -}}
 {{- range list
       (list $fs.denyRead "read_file" "deny")
@@ -69,22 +76,23 @@
 {{- end -}}
 
 {{- /*
-  Rules saved by the CLI are kept, except deny rules for paths in this
-  checkout: those come from globs over worktrees and submodules, and would pile
-  up as they come and go.
-  ponytail: a rule dropped from the policy stays in the live file until it is
-  removed there (/permissions); track the managed set if that ever bites.
+  Rules the user saved in the CLI are kept. What this template wrote last time
+  is recorded under chezmoiManagedPermissions (the CLI keeps keys it does not
+  know) and taken out first, so a rule dropped from the policy goes away. One
+  the user saved in the very same words goes with it.
 */ -}}
-{{- $checkout := printf "(%s/" .chezmoi.workingTree -}}
-{{- range $kind, $managed := $rules }}
+{{- $merged := dict -}}
+{{- range $kind, $current := $rules }}
+{{-   $_ := set $rules $kind ($current | uniq | sortAlpha) }}
+{{-   $previous := dig "chezmoiManagedPermissions" $kind list $live }}
+{{-   $all := $current }}
 {{-   range dig "permissions" $kind list $live }}
-{{-     if not (and (eq $kind "deny") (contains $checkout .)) }}{{ $managed = append $managed . }}{{ end }}
+{{-     if not (has . $previous) }}{{ $all = append $all . }}{{ end }}
 {{-   end }}
-{{-   $_ := set $rules $kind ($managed | uniq | sortAlpha) }}
+{{-   $_ := set $merged $kind ($all | uniq | sortAlpha) }}
 {{- end -}}
 
 {{- $managed := dict
-      "permissions" $rules
       "notifications" true
       "statusLine" (dict "type" "command" "command" $claude.statusLine.command) -}}
 {{- if eq $claude.permissions.defaultMode "acceptEdits" }}{{ $_ := set $managed "agentMode" "accept-edits" }}{{ end -}}
@@ -93,4 +101,8 @@
 {{-   if $claude.sandbox.autoAllowBashIfSandboxed }}{{ $_ := set $managed "toolPermission" "proceed-in-sandbox" }}{{ end }}
 {{- end -}}
 {{- if eq $claude.tui "fullscreen" }}{{ $_ := set $managed "altScreenMode" "always" }}{{ end -}}
-{{ mergeOverwrite $live $managed | toPrettyJson }}
+{{- $settings := mergeOverwrite $live $managed -}}
+{{- /* Set, not merged: a merge keeps the old list where the new one is empty. */ -}}
+{{- $_ := set $settings "permissions" $merged -}}
+{{- $_ := set $settings "chezmoiManagedPermissions" $rules -}}
+{{ $settings | toPrettyJson }}
