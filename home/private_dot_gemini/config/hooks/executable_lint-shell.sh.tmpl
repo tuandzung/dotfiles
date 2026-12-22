@@ -1,0 +1,34 @@
+#!{{ .bash }}
+# @file lint-shell.sh
+# @brief Antigravity PostToolUse hook running Claude's lint-shell.sh hook
+# @description Translate the hook input to Claude's format, run
+# `~/.claude/hooks/lint-shell.sh`, and hand its findings back to the model.
+# Antigravity ignores a non-zero exit and stderr, so the findings replace the
+# text of the tool result, which only said that the edit went through.
+# `{}` leaves the result alone; so does any failure, since a hook must never
+# get in the way of an unrelated edit.
+. "{{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh" --modules json || exit 0
+dybatpho::register_common_handlers
+
+input="$(cat)"
+# shellcheck disable=SC2016 # a jq program, its $names are jq variables
+claude_input="$(dybatpho::json_eval "${input}" 'select((.error // "") == "")
+  | .cwd as $cwd | .toolCall.args.Path // "" | select(. != "") | ltrimstr("file://")
+  | {tool_input: {file_path: (if startswith("/") then . else "\($cwd)/\(.)" end)}}')"
+hook="${HOME}/.claude/hooks/lint-shell.sh"
+if [[ -z "${claude_input}" ]] || ! dybatpho::is file "${hook}"; then
+  printf '{}\n'
+  exit 0
+fi
+
+status=0
+findings="$(bash "${hook}" 2>&1 <<< "${claude_input}")" || status=$?
+if ((status == 2)); then
+  dybatpho::json_object overwriteResult "The edit was applied. ${findings}"
+elif ((status == 0)) && [[ -n "${findings}" ]]; then
+  # The hook skipped the lint and says why in Claude's JSON.
+  note="$(dybatpho::json_get "${findings}" '.hookSpecificOutput.additionalContext // ""')"
+  dybatpho::json_object overwriteResult "The edit was applied. ${note}"
+else
+  printf '{}\n'
+fi

@@ -1,0 +1,138 @@
+#!{{ .bash }}
+# @file guard.sh
+# @brief Antigravity PreToolUse hook refusing destructive commands and secret paths
+# @description Read the hook input on stdin and print one decision:
+#
+# - `run_command` goes to dcg, as in Claude's PreToolUse hook. dcg answers
+#   `block`, a word Antigravity does not know and would treat as a broken
+#   hook, letting the command run; it is turned into `deny` here.
+# - `read_file`, `write_file` and `edit_file` are refused on the paths of
+#   Claude's Read and Edit deny rules, whose globs Antigravity's own permission
+#   rules cannot express.
+#
+# `{}` leaves the call to the normal permission checks. Any failure exits
+# non-zero with nothing on stdout, and hooks.json turns that into a deny.
+. "{{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh" --modules json string || exit 1
+dybatpho::register_common_handlers
+
+{{ $claude := includeTemplate "private_dot_claude/settings.json.tmpl" . | fromJson -}}
+{{- $patterns := list -}}
+{{- range $claude.permissions.deny }}
+{{-   if regexMatch "^(Read|Edit)\\(" . }}
+{{-     $p := . | regexFind "\\(.*\\)$" | trimPrefix "(" | trimSuffix ")" }}
+{{-     $p = regexReplaceAll "^~/" $p (printf "%s/" $.chezmoi.homeDir) }}
+{{- /* In a bash pattern `*` crosses slashes, so one star does for `**`. */}}
+{{-     $p = $p | replace "/**/" "/*" | replace "**" "*" }}
+{{-     $patterns = append $patterns $p }}
+{{-   end }}
+{{- end -}}
+# The Read and Edit deny rules of the shared policy, as bash patterns.
+readonly DENIED_PATHS=(
+{{- range $patterns | uniq }}
+  {{ . | squote }}
+{{- end }}
+)
+
+#######################################
+# @description Print the decision refusing a tool call
+# @arg $1 string Reason shown to the agent
+# @stdout Hook output
+#######################################
+function _deny {
+  local reason
+  dybatpho::expect_args reason -- "$@"
+  dybatpho::json_object decision deny reason "${reason}"
+}
+{{- if lookPath "dcg" }}
+
+#######################################
+# @description Judge a shell command with dcg
+# @arg $1 string Hook input
+# @stdout Hook output
+#######################################
+function _judge_command {
+  local input verdict decision
+  dybatpho::expect_args input -- "$@"
+  # A dcg that has gone missing fails here, and so refuses the command.
+  verdict="$(dcg 2> /dev/null <<< "${input}")"
+  if [[ -z "${verdict}" ]]; then
+    printf '{}\n'
+    return 0
+  fi
+  decision="$(dybatpho::json_get "${verdict}" '.decision // ""')"
+  case "${decision}" in
+    allow) printf '{}\n' ;;
+    *) _deny "$(dybatpho::json_get "${verdict}" '.reason // "Refused by dcg"')" ;;
+  esac
+}
+{{- end }}
+
+#######################################
+# @description Refuse a file tool on a path the policy denies
+# @arg $1 string Hook input
+# @stdout Hook output
+#######################################
+function _judge_path {
+  local input path cwd resolved candidate pattern
+  dybatpho::expect_args input -- "$@"
+  # A call without a path is one this hook does not understand: fail it.
+  path="$(dybatpho::json_get "${input}" '.toolCall.args.Path // ""')"
+  [[ -n "${path}" ]] || dybatpho::die "the tool call names no path"
+  cwd="$(dybatpho::json_get "${input}" '.cwd // ""')"
+  if [[ "${path}" == file://* ]]; then
+    path="$(dybatpho::url_decode "${path#file://}")"
+  fi
+  # shellcheck disable=SC2088 # a literal tilde the agent may have written
+  [[ "${path}" != "~/"* ]] || path="${HOME}/${path#"~/"}"
+  [[ "${path}" == /* ]] || path="${cwd}/${path}"
+  # Once as written with `..` removed, once with every symlink followed.
+  path="$(realpath -ms -- "${path}")"
+  resolved="$(realpath -m -- "${path}")"
+
+  # The trailing slash lets a `dir/**` rule cover the directory itself.
+  for candidate in "${path}" "${path}/" "${resolved}" "${resolved}/"; do
+    for pattern in "${DENIED_PATHS[@]}"; do
+      # shellcheck disable=SC2053 # the right side is a pattern on purpose
+      if [[ "${candidate}" == ${pattern} ]]; then
+        _deny "${path} may hold credentials and is off limits. Do not work around this; ask the user."
+        return 0
+      fi
+    done
+  done
+  printf '{}\n'
+}
+
+#######################################
+# @description Pick the judge for the hook input on stdin
+# @noargs
+# @stdout Hook output
+#######################################
+function _decide {
+  local input tool
+  input="$(cat)"
+  tool="$(dybatpho::json_get "${input}" '.toolCall.name // ""')"
+  [[ -n "${tool}" ]] || dybatpho::die "the hook input names no tool"
+  case "${tool}" in
+{{- if lookPath "dcg" }}
+    run_command) _judge_command "${input}" ;;
+{{- else }}
+    # No dcg on this machine: the ask rules of settings.json stand alone.
+{{- end }}
+    read_file | write_file | edit_file) _judge_path "${input}" ;;
+    *) printf '{}\n' ;;
+  esac
+}
+
+#######################################
+# @description Print the decision once the whole run has succeeded
+# @noargs
+# @stdout Hook output, nothing on a failure
+#######################################
+function _main {
+  local output
+  output="$(_decide)"
+  [[ -n "${output}" ]] || dybatpho::die "no decision was reached"
+  printf '%s\n' "${output}"
+}
+
+_main "$@"

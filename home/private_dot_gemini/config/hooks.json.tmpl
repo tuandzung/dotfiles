@@ -1,0 +1,29 @@
+{{- /*
+  Antigravity hooks for every workspace, the counterpart of the hooks in
+  Claude's settings.json.tmpl.
+
+  Antigravity runs the tool call when a PreToolUse hook crashes, is missing or
+  prints a decision it does not know, so the guard command ends in a deny
+  that holds whatever happened to the script. A timeout still lets the call
+  through; dcg gives up on its own well before it (hook_timeout_ms).
+
+  Not ported, on purpose:
+  - rtk PreToolUse hook: its own Antigravity plugin (config/plugins/rtk) has it.
+  - Notification, PermissionRequest and Stop notifications: the CLI sends them
+    itself (`notifications` in antigravity-cli/settings.json).
+  - verify-on-stop: it reads Claude's transcript format.
+  - route-agent, laya, log-tool: Claude subagent model routing and logging.
+  - worktree hooks: Antigravity has no such events.
+  - SessionStart AGENTS.md cat: Antigravity loads AGENTS.md natively.
+*/ -}}
+{{- $hooks := joinPath .chezmoi.homeDir ".gemini/config/hooks" -}}
+{{- $deny := dict "decision" "deny" "reason" "The guard hook failed, so the call is refused. Tell the user." | toJson -}}
+{{- $guard := printf "bash %s/guard.sh || echo '%s'" $hooks $deny -}}
+{{- $lint := printf "bash %s/lint-shell.sh" $hooks -}}
+{{- dict
+      "guard" (dict "PreToolUse" (list (dict
+        "matcher" "run_command|read_file|write_file|edit_file"
+        "hooks" (list (dict "type" "command" "command" $guard "timeout" 30)))))
+      "lint-shell" (dict "PostToolUse" (list (dict
+        "matcher" "write_file|edit_file"
+        "hooks" (list (dict "type" "command" "command" $lint "timeout" 60))))) | toPrettyJson }}
