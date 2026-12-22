@@ -1,0 +1,96 @@
+{{- /* chezmoi:modify-template */ -}}
+{{- /*
+  Antigravity CLI settings, translated from the rendered Claude settings so
+  the two never drift: change ai/ai-data.yaml.tmpl or Claude's
+  settings.json.tmpl, not this file.
+
+  A modify template, because the CLI rewrites settings.json itself (trusted
+  folders, /config choices, "always allow" answers): what it saved is kept, and
+  only the keys below are managed. A live file that is not valid JSON fails
+  the apply rather than being replaced.
+
+  Rules are `action(target)`. A command target is a word prefix, or one
+  anchored regex per word after `regex:`; a file target is an absolute path
+  covering everything below it, with no glob. A path rule that needs a glob is
+  left to the guard hook (config/hooks/guard.sh), which reads the same list.
+  The sandbox takes its mounts and its network allowlist from these rules too.
+
+  Not ported: excludedCommands (a command that must leave the sandbox asks),
+  env, cleanupPeriodDays, remoteControlAtStartup and
+  disableBypassPermissionsMode have no counterpart; model, effort and theme
+  stay as chosen in the CLI. Plugins and MCP servers live in other files.
+*/ -}}
+{{- $live := dict -}}
+{{- with .chezmoi.stdin | trim }}{{ $live = fromJson . }}{{ end -}}
+{{- $claude := includeTemplate "private_dot_claude/settings.json.tmpl" . | fromJson -}}
+{{- $home := .chezmoi.homeDir -}}
+{{- $rules := dict "allow" list "ask" list "deny" list -}}
+
+{{- range $kind := list "allow" "ask" "deny" }}
+{{-   $out := list }}
+{{-   range $rule := get $claude.permissions $kind }}
+{{-     $target := $rule | regexFind "\\(.*\\)$" | trimPrefix "(" | trimSuffix ")" }}
+{{-     if hasPrefix "Bash(" $rule }}
+{{-       $words := $target | trimSuffix ":*" | trimSuffix " *" }}
+{{-       $out = append $out (printf "command(%s)" (trimSuffix "*" $words)) }}
+{{- /* A star glued to a word (`chezmoi -*`) matches any ending of it. */}}
+{{-       if hasSuffix "*" $words }}
+{{-         $out = append $out (printf "command(regex:%s.*)" (trimSuffix "*" $words | regexQuoteMeta)) }}
+{{-       end }}
+{{-     else if hasPrefix "mcp__" $rule }}
+{{-       $out = append $out (printf "mcp(%s)" (trimPrefix "mcp__" $rule | replace "__" "/")) }}
+{{-     else if regexMatch "^(Read|Edit)\\(" $rule }}
+{{-       $path := $target | trimSuffix "/**" | replace "~/" (printf "%s/" $home) }}
+{{-       if and (hasPrefix "/" $path) (not (contains "*" $path)) }}
+{{-         $out = append $out (printf "%s(%s)" (hasPrefix "Read(" $rule | ternary "read_file" "write_file") $path) }}
+{{-       end }}
+{{-     else }}
+{{-       fail (printf "no Antigravity translation for the rule %s" $rule) }}
+{{-     end }}
+{{-   end }}
+{{-   $_ := set $rules $kind $out }}
+{{- end -}}
+
+{{- /* The sandbox lists: [Claude list, action, Antigravity list]. */ -}}
+{{- $fs := $claude.sandbox.filesystem -}}
+{{- range list
+      (list $fs.denyRead "read_file" "deny")
+      (list $fs.denyWrite "write_file" "deny")
+      (list $fs.allowWrite "write_file" "allow")
+      (list $claude.sandbox.network.allowedDomains "read_url" "allow") }}
+{{-   $action := index . 1 }}
+{{-   $kind := index . 2 }}
+{{-   range index . 0 }}
+{{-     if not (contains "*" .) }}
+{{-       $rule := printf "%s(%s)" $action (replace "~/" (printf "%s/" $home) .) }}
+{{-       $_ := set $rules $kind (append (get $rules $kind) $rule) }}
+{{-     end }}
+{{-   end }}
+{{- end -}}
+
+{{- /*
+  Rules saved by the CLI are kept, except deny rules for paths in this
+  checkout: those come from globs over worktrees and submodules, and would pile
+  up as they come and go.
+  ponytail: a rule dropped from the policy stays in the live file until it is
+  removed there (/permissions); track the managed set if that ever bites.
+*/ -}}
+{{- $checkout := printf "(%s/" .chezmoi.workingTree -}}
+{{- range $kind, $managed := $rules }}
+{{-   range dig "permissions" $kind list $live }}
+{{-     if not (and (eq $kind "deny") (contains $checkout .)) }}{{ $managed = append $managed . }}{{ end }}
+{{-   end }}
+{{-   $_ := set $rules $kind ($managed | uniq | sortAlpha) }}
+{{- end -}}
+
+{{- $managed := dict
+      "permissions" $rules
+      "notifications" true
+      "statusLine" (dict "type" "command" "command" $claude.statusLine.command) -}}
+{{- if eq $claude.permissions.defaultMode "acceptEdits" }}{{ $_ := set $managed "agentMode" "accept-edits" }}{{ end -}}
+{{- if $claude.sandbox.enabled }}
+{{-   $_ := set $managed "enableTerminalSandbox" true }}
+{{-   if $claude.sandbox.autoAllowBashIfSandboxed }}{{ $_ := set $managed "toolPermission" "proceed-in-sandbox" }}{{ end }}
+{{- end -}}
+{{- if eq $claude.tui "fullscreen" }}{{ $_ := set $managed "altScreenMode" "always" }}{{ end -}}
+{{ mergeOverwrite $live $managed | toPrettyJson }}
