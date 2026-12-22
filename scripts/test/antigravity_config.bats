@@ -26,7 +26,9 @@ setup_file() {
 
   export LIVE='{"colorScheme":"dark","historySize":5000,"futureKey":{"x":1},
     "agentMode":"plan","trustedWorkspaces":["/w/a"],
-    "permissions":{"allow":["command(ls)"],"deny":["command(foo)","read_file('"${TREE}"'/gone/secrets)"]}}'
+    "permissions":{"allow":["command(ls)","command(retired)"],
+      "deny":["command(foo)","read_file('"${TREE}"'/mine)","read_file('"${TREE}"'/gone/secrets)"]},
+    "chezmoiManagedPermissions":{"allow":["command(retired)"],"deny":["read_file('"${TREE}"'/gone/secrets)"]}}'
   render_settings <<< "${LIVE}" > "${BATS_FILE_TMPDIR}/settings.json"
   render "${root}/home/private_dot_claude/settings.json.tmpl" > "${BATS_FILE_TMPDIR}/claude.json"
   render "${GEMINI}/config/hooks.json.tmpl" > "${BATS_FILE_TMPDIR}/hooks.json"
@@ -71,6 +73,19 @@ file_call() {
   jq -nc --arg t "$1" --arg p "$2" --arg d "${3-/tmp}" '{toolCall: {name: $t, args: {Path: $p}}, cwd: $d}'
 }
 
+# A decision made because of the path, not because the guard is broken.
+assert_secret() {
+  assert_decision "$1"
+  [[ "$(jq -r .reason <<< "${output}")" == *"$2"*"may hold credentials"* ]]
+}
+
+# Put a fake dcg first on PATH; its body is the first argument.
+fake_dcg() {
+  mkdir -p "${TMP}/bin"
+  printf '#!/bin/sh\n%s\n' "$1" > "${TMP}/bin/dcg"
+  chmod +x "${TMP}/bin/dcg"
+}
+
 assert_decision() {
   [ "${status}" -eq 0 ]
   # One JSON object and nothing else: Antigravity ignores a hook that prints more.
@@ -87,8 +102,15 @@ assert_decision() {
   [ "${status}" -eq 0 ]
 }
 
-@test "settings: a stale deny rule of this checkout is dropped" {
-  run jq -e '.permissions.deny | map(select(contains("/gone/"))) == []' "${SETTINGS}"
+@test "settings: a rule the policy dropped goes, one the user saved stays" {
+  run jq -e --arg tree "${TREE}" '.permissions
+    | (.allow | index("command(retired)")) == null
+      and (.deny | index("read_file(\($tree)/gone/secrets)")) == null
+      and (.deny | index("read_file(\($tree)/mine)")) != null' "${SETTINGS}"
+  [ "${status}" -eq 0 ]
+  # The record holds the managed rules alone, or the next apply drops the user's.
+  run jq -e '.chezmoiManagedPermissions
+    | (.allow | index("command(git wt)")) != null and (.allow | index("command(ls)")) == null' "${SETTINGS}"
   [ "${status}" -eq 0 ]
 }
 
@@ -120,7 +142,9 @@ assert_decision() {
   for kind in allow ask deny; do
     run jq -rn --arg kind "${kind}" --slurpfile c "${CLAUDE}" --slurpfile s "${SETTINGS}" '
       $c[0].permissions[$kind][] | select(startswith("Bash("))
-      | "command(" + (.[5:-1] | sub(":\\*$"; "") | sub(" \\*$"; "") | sub("\\*$"; "")) + ")"
+      | .[5:-1] | sub("(:| )\\*$"; "")
+      | if endswith("*") then "regex:" + (.[:-1] | gsub("\\."; "\\.")) + ".*" else . end
+      | "command(\(.))"
       | select(. as $r | $s[0].permissions[$kind] | index($r) == null)'
     [ "${status}" -eq 0 ]
     [ -z "${output}" ]
@@ -139,43 +163,111 @@ assert_decision() {
   assert_decision none
 }
 
-@test "guard: a dcg that crashes or prints garbage denies" {
+@test "guard: a dcg that crashes, prints garbage or gives up denies" {
   command -v dcg > /dev/null || skip "dcg is not installed"
   local body
-  mkdir -p "${TMP}/bin"
-  for body in 'exit 3' 'echo oops'; do
-    printf '#!/bin/sh\n%s\n' "${body}" > "${TMP}/bin/dcg"
-    chmod +x "${TMP}/bin/dcg"
+  # The third one is what a dcg out of time looks like: slow, and silent.
+  for body in 'exit 3' 'echo oops' 'sleep 3.2' \
+    'echo "[dcg] Warning: could not parse hook input; allowing command (fail-open)" >&2'; do
+    fake_dcg "${body}"
     PATH="${TMP}/bin:${PATH}" run_hook guard "$(command_call 'git status')"
     assert_decision deny
   done
+  # The same stand-in, answering in time, is believed.
+  fake_dcg 'exit 0'
+  PATH="${TMP}/bin:${PATH}" run_hook guard "$(command_call 'git status')"
+  assert_decision none
+}
+
+@test "guard: the time dcg gets is set by the guard, not the environment" {
+  command -v dcg > /dev/null || skip "dcg is not installed"
+  DCG_HOOK_TIMEOUT_MS=1 run_hook guard "$(command_call 'git reset --hard HEAD~1')"
+  assert_decision deny
+  [[ "$(jq -r .reason <<< "${output}")" == *"BLOCKED by dcg"* ]]
+}
+
+@test "guard: a command too long for dcg is denied, a long one is not" {
+  command -v dcg > /dev/null || skip "dcg is not installed"
+  local pad
+  pad="$(printf 'a%.0s' {1..60000})"
+  run_hook guard "$(command_call "echo ${pad}${pad:0:9000}")"
+  assert_decision deny
+  [[ "$(jq -r .reason <<< "${output}")" == *"too long"* ]]
+  run_hook guard "$(command_call "echo ${pad}")"
+  assert_decision none
+  # Many words, each checked as a path, still finish well inside the timeout.
+  run_hook guard "$(command_call "echo ${pad//aa/a }")"
+  assert_decision none
+}
+
+@test "guard: a call without a command is denied" {
+  local args
+  for args in '{}' '{"CommandLine":null}' '{"CommandLine":""}' '{"CommandLine":["ls"]}' '{"Command":"ls"}'; do
+    run_hook guard "$(jq -nc --argjson a "${args}" '{toolCall: {name: "run_command", args: $a}, cwd: "/tmp"}')"
+    assert_decision deny
+  done
+}
+
+@test "guard: a command that names a secret path prompts" {
+  local command
+  # shellcheck disable=SC2016 # the hook expands the variable itself
+  for command in 'cat .envrc' 'cat .env.local' 'cat secrets/data/k' 'cat a.age' 'cat<.envrc' 'x=$(cat ".envrc")' \
+    'cp --from=.envrc y' 'git show HEAD:.envrc' "cat .en'vrc'" 'ls; cat ./x/../.envrc|wc' 'cat ~/.ssh/fake' \
+    'cat $HOME/.ssh/fake'; do
+    run_hook guard "$(command_call "${command}")"
+    assert_secret force_ask ""
+  done
+  # Relative to the directory of the command, through a symlink.
+  mkdir -p "${TMP}/secrets/data"
+  ln -s "${TMP}/secrets/data" "${TMP}/innocent"
+  run_hook guard "$(command_call 'cat innocent/k' | jq -c --arg d "${TMP}" '.toolCall.args.Cwd = $d')"
+  assert_secret force_ask "${TMP}/secrets/data/k"
+}
+
+@test "guard: input typed into a running command prompts" {
+  local action
+  run_hook guard '{"toolCall":{"name":"manage_task","args":{"Action":"send_input","TaskId":"1","Input":"ls"}}}'
+  assert_decision force_ask
+  for action in list kill status; do
+    run_hook guard '{"toolCall":{"name":"manage_task","args":{"Action":"'"${action}"'"}}}'
+    assert_decision none
+  done
+  # Antigravity asks the guard about every tool the guard judges.
+  [[ "|$(jq -r '.guard.PreToolUse[0].matcher' "${HOOKS}")|" == *"|manage_task|"* ]]
 }
 
 @test "guard: secret paths are denied to every file tool" {
   local path tool
   # shellcheck disable=SC2088 # the hook expands the literal tilde itself
   for path in /x/a.age /x/.env /x/.env.prod /x/.envrc /x/secrets/data/y /x/secrets/data \
-    file:///x/%2Eenvrc /x/y/../.envrc "${HOME}/.ssh/fake" "~/.ssh/fake" "${HOME}/.config/chezmoi/fake.key"; do
+    file:///x/%2Eenvrc /x/y/../.envrc "${HOME}/.ssh/fake" "~/.ssh/fake" "${HOME}/.config/chezmoi/fake.key" \
+    "file://localhost${HOME}/.ssh/fake" "file:${HOME}/.ssh/fake" "FILE://${HOME}/.ssh/fake#x"; do
     for tool in read_file write_file edit_file; do
       run_hook guard "$(file_call "${tool}" "${path}")"
-      assert_decision deny
+      assert_secret deny ""
     done
   done
 }
 
 @test "guard: a relative path and a symlink are resolved first" {
-  mkdir -p "${TMP}/secrets/data"
+  mkdir -p "${TMP}/secrets/data/deep"
   ln -s "${TMP}/secrets/data" "${TMP}/innocent"
+  ln -s "${TMP}/secrets/data/deep" "${TMP}/link"
   run_hook guard "$(file_call read_file "innocent/k" "${TMP}")"
-  assert_decision deny
+  assert_secret deny "${TMP}/secrets/data/k"
   run_hook guard "$(file_call read_file "k" "${TMP}/secrets/data")"
-  assert_decision deny
+  assert_secret deny "${TMP}/secrets/data/k"
+  # The kernel follows the link before the dots: this is secrets/data/k.
+  run_hook guard "$(file_call read_file "link/../k" "${TMP}")"
+  assert_secret deny "${TMP}/secrets/data/k"
 }
 
 @test "guard: an ordinary file and another tool pass" {
   run_hook guard "$(file_call edit_file "src/environment.ts" "${TMP}")"
   assert_decision none
   run_hook guard "$(file_call search_web "/x/.env")"
+  assert_decision none
+  run_hook guard "$(command_call 'cat src/environment.ts README.md | sort')"
   assert_decision none
 }
 
