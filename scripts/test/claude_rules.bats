@@ -24,7 +24,7 @@ setup_file() {
 partials() {
   local line
   while IFS= read -r line; do
-    [[ "${line}" =~ template\ \"ai/([a-z-]+)\.md\.tmpl\" ]] && printf '%s\n' "${BASH_REMATCH[1]}"
+    [[ "${line}" =~ [tT]emplate\ \"ai/([a-z-]+)\.md\.tmpl\" ]] && printf '%s\n' "${BASH_REMATCH[1]}"
   done < "${AI}/all.md.tmpl"
 }
 

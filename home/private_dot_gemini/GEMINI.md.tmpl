@@ -1,1 +1,10 @@
-{{- template "ai/all.md.tmpl" . -}}
+{{- /* First part of the machine-wide instructions, for Gemini CLI and
+       Antigravity. Antigravity cuts a rule file off at 24,000 bytes, so the
+       text of ai/all.md.tmpl is split in two at the heading below; the rest is
+       config/AGENTS.md.tmpl, which splits at the same one. Antigravity loads
+       that file on its own and does not inline a bare `@path`; Gemini CLI
+       reads only this file and follows the import. */ -}}
+{{- $parts := splitList "\n# Git conventions\n" (includeTemplate "ai/all.md.tmpl" .) -}}
+{{- if ne (len $parts) 2 }}{{ fail "GEMINI.md: ai/all.md.tmpl must hold one Git conventions heading" }}{{ end -}}
+{{ index $parts 0 }}
+@./config/AGENTS.md

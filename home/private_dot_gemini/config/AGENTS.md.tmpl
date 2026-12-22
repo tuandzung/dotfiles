@@ -1,0 +1,5 @@
+{{- /* Second part of the machine-wide instructions; see ../GEMINI.md.tmpl. */ -}}
+{{- $parts := splitList "\n# Git conventions\n" (includeTemplate "ai/all.md.tmpl" .) -}}
+{{- if ne (len $parts) 2 }}{{ fail "AGENTS.md: ai/all.md.tmpl must hold one Git conventions heading" }}{{ end -}}
+# Git conventions
+{{ index $parts 1 }}
