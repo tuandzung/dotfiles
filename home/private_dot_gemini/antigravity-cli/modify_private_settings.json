@@ -17,8 +17,10 @@
   it only prompts when one is named, and nothing in the sandbox blocks them.
   The sandbox takes its mounts and its network allowlist from these rules too.
 
-  Not ported: excludedCommands (a command that must leave the sandbox asks),
-  env, cleanupPeriodDays, remoteControlAtStartup and
+  Claude's excludedCommands are the guard's work too: it sends those commands
+  out of the sandbox.
+
+  Not ported: env, cleanupPeriodDays, remoteControlAtStartup and
   disableBypassPermissionsMode have no counterpart; model, effort and theme
   stay as chosen in the CLI. Plugins and MCP servers live in other files.
 */ -}}
@@ -55,9 +57,7 @@
 
 {{- /*
   The sandbox lists: [Claude list, action, Antigravity list].
-  The CLI turns its sandbox off where user namespaces are restricted. Before
-  enabling them, check that `git status` run by the agent in the checkout does
-  not show secrets/, denied here but tracked, as deleted.
+  The CLI turns its sandbox off where user namespaces are restricted.
 */ -}}
 {{- $fs := $claude.sandbox.filesystem -}}
 {{- range list
@@ -73,6 +73,66 @@
 {{-       $_ := set $rules $kind (append (get $rules $kind) $rule) }}
 {{-     end }}
 {{-   end }}
+{{- end -}}
+
+{{- /*
+  The sandbox shows a command nothing of the home it was not granted, so the
+  tools on PATH have to be. Without ~/.local/bin nearly every command fails:
+  the rtk hook rewrites it to `rtk ...`. The write denies above keep holding,
+  so these are mounted read-only. mise's config and trust state stay hidden:
+  the config exports tokens.
+*/ -}}
+{{- range list ".local/bin" ".local/share/mise" ".local/share/nvim/mason" ".cache/.bun/bin"
+      ".go/bin" ".cargo/bin" ".rustup" }}
+{{-   $_ := set $rules "allow" (append $rules.allow (printf "read_file(%s/%s)" $home .)) }}
+{{- end -}}
+
+{{- /*
+  Rules for auto mode, where a model decides on every command no rule names
+  and files outside the workspace are read without a prompt.
+
+  First, what the destructive-commands rules say to ask about and the shared
+  ask list does not name.
+*/ -}}
+{{- range list "git merge" "gh pr merge" "gh release create" "gh workflow disable"
+      "glab mr merge" "glab ci delete" "kubectl cordon" "terraform apply"
+      "terraform workspace delete" "ssh-keygen -R" }}
+{{-   $_ := set $rules "ask" (concat $rules.ask (list (printf "command(%s)" .) (printf "command(rtk %s)" .))) }}
+{{- end -}}
+{{- /*
+  A rule matches word by word from the start, so `git -C dir push` is none of
+  `git push`. Each git rule gets a twin with one `-C` or `-c` in between.
+  shortcut: two such flags, or another global flag, still reach the model.
+*/ -}}
+{{- range $kind := list "ask" "deny" }}
+{{-   range get $rules $kind }}
+{{-     $words := . | trimPrefix "command(" | trimSuffix ")" }}
+{{-     if regexMatch "^(regex:)?(rtk )?git " $words }}
+{{-       $words = hasPrefix "regex:" $words | ternary (trimPrefix "regex:" $words) (regexQuoteMeta $words) }}
+{{-       $twin := regexReplaceAll "^((rtk )?git) " $words "${1} -[Cc] .* " }}
+{{-       $_ := set $rules $kind (append (get $rules $kind) (printf "command(regex:%s)" $twin)) }}
+{{-     end }}
+{{-   end }}
+{{- end -}}
+{{- /*
+  Last, the logins and sessions the shared deny list leaves to the prompt that
+  auto mode drops. Agents and CLIs first, then rendered secrets, then
+  browsers and mail.
+  ~/Working/Enterprise/TCV/.mise.toml is not here: mise reads it for every
+  shim run below that directory.
+*/ -}}
+{{- range list
+      ".claude.json" ".codex/auth.json" ".gemini/oauth_creds.json" ".gemini/config/mcp_config.json"
+      ".local/share/opencode/auth.json" ".config/github-copilot"
+      ".config/gcloud" ".azure" ".config/glab-cli" ".terraform.d/credentials.tfrc.json"
+      ".mc" ".config/rbw" ".cache/rbw" ".local/share/rbw" ".config/steamguard-cli"
+      ".config/spotify-player" ".cache/spotify-player" ".cache/ncspot"
+      ".config/mise/conf.d/env.toml" ".config/fish/secret.fish" ".config/mcphub/servers.json"
+      "Working/Enterprise/TCV/.mc" "Working/Enterprise/TCV/.jira"
+      ".mozilla" ".zen" ".thunderbird" ".config/mozilla" ".config/firefox" ".config/zen"
+      ".config/thunderbird" ".config/google-chrome" ".config/chromium"
+      ".config/BraveSoftware" ".config/vesktop" }}
+{{-   $_ := set $rules "deny" (append $rules.deny (printf "read_file(%s/%s)" $home .)) }}
 {{- end -}}
 
 {{- /*
@@ -98,7 +158,13 @@
 {{- if eq $claude.permissions.defaultMode "acceptEdits" }}{{ $_ := set $managed "agentMode" "accept-edits" }}{{ end -}}
 {{- if $claude.sandbox.enabled }}
 {{-   $_ := set $managed "enableTerminalSandbox" true }}
-{{-   if $claude.sandbox.autoAllowBashIfSandboxed }}{{ $_ := set $managed "toolPermission" "proceed-in-sandbox" }}{{ end }}
+{{-   if $claude.sandbox.autoAllowBashIfSandboxed }}
+{{-     $_ := set $managed "toolPermission" "proceed-in-sandbox" }}
+{{- /* Edits and sandboxed commands both run unasked: that is auto mode, which
+       also judges the commands leaving the sandbox. Without a working sandbox
+       the CLI starts in its default mode instead. */}}
+{{-     if eq (get $managed "agentMode") "accept-edits" }}{{ $_ := set $managed "agentMode" "auto" }}{{ end }}
+{{-   end }}
 {{- end -}}
 {{- if eq $claude.tui "fullscreen" }}{{ $_ := set $managed "altScreenMode" "always" }}{{ end -}}
 {{- $settings := mergeOverwrite $live $managed -}}
