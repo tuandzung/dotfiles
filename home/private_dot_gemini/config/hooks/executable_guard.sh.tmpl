@@ -8,11 +8,10 @@
 #   hook, letting the command run; it is turned into `deny` here. dcg also
 #   allows whatever it could not judge, so each way it gives up is a `deny`.
 #   A command that names a secret path (see below) prompts the user.
-#   One that starts with a command Claude runs outside its sandbox is sent
-#   out of Antigravity's too, where the permission rules and the user (in auto
-#   mode, a model) judge it. git has to be: secrets/ is tracked but hidden
-#   in the sandbox, so git there sees it deleted and `git commit -a` would
-#   commit that.
+#   One made only of commands Claude runs outside its sandbox leaves this one
+#   too, where the permission rules and the user (in auto mode, a model) judge
+#   it. In the sandbox .git is read-only, so git can only fail there, or show
+#   the tracked but hidden secrets/ as deleted.
 # - `manage_task` types into a running command, past dcg, so input prompts.
 # - `read_file`, `write_file` and `edit_file` are refused on the paths of
 #   Claude's Read and Edit deny rules, whose globs Antigravity's own permission
@@ -47,21 +46,15 @@ readonly DENIED_PATHS=(
   {{ . | squote }}
 {{- end }}
 )
-{{- /* `git *` is the command git. */}}
-{{- $excluded := list }}
+{{- /* `git *` is the command git. The rtk hook also rewrites docker. */}}
+{{- $excluded := list "rtk[[:blank:]]+docker" }}
 {{- range $claude.sandbox.excludedCommands }}
 {{-   $excluded = append $excluded (. | trimSuffix " *" | regexQuoteMeta | replace " " "[[:blank:]]+") }}
 {{- end }}
 
-# Finds one of Claude's sandbox.excludedCommands at the start of a command in
-# a command line, its newlines turned into `;`. It may follow a `VAR=x`, a
-# shell keyword, a wrapper such as env, and a directory. A separator inside
-# quotes counts too: that costs the sandbox, never the permission check.
-readonly COMMAND_START='(^|[;&|(`{!])[[:space:]]*'
-readonly PREFIX_WORDS='if|then|elif|else|while|until|do|command|env|exec|nohup|time|xargs|rtk'
-readonly COMMAND_PREFIX="((${PREFIX_WORDS}|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)[[:blank:]]+)*"
-readonly EXCLUDED_COMMANDS='{{ join "|" $excluded }}'
-readonly UNSANDBOXED="${COMMAND_START}${COMMAND_PREFIX}(/[^[:space:]]*/)?(${EXCLUDED_COMMANDS})([[:space:];&|)\`]|\$)"
+# Claude's sandbox.excludedCommands, and what may stand next to them.
+readonly EXCLUDED='{{ join "|" $excluded }}'
+readonly COMPANIONS='cd|echo|head|tail|wc|grep'
 {{- if lookPath "dcg" }}
 
 # The longest command dcg reads, in bytes, and the time it gets, in ms.
@@ -82,13 +75,14 @@ function _deny {
 #######################################
 # @description Print the decision that prompts the user, whatever was allowed before
 # @arg $1 string Reason shown to the user
-# @arg $2 string Arguments of the call to replace, a JSON object
+# @arg $@ string More names and values for the hook output
 # @stdout Hook output
 #######################################
 function _ask {
-  local reason overwrite
-  dybatpho::expect_args reason overwrite -- "$@"
-  dybatpho::json_object decision force_ask reason "${reason}" overwrite:json "${overwrite}"
+  local reason
+  dybatpho::expect_args reason -- "$@"
+  shift
+  dybatpho::json_object decision force_ask reason "${reason}" "$@"
 }
 {{- if lookPath "dcg" }}
 
@@ -216,6 +210,31 @@ function _command_paths {
 }
 
 #######################################
+# @description Tell whether a command line holds nothing but excluded commands
+#   and their companions, so that no other code leaves the sandbox with them.
+#   Anything it cannot read for certain counts as other code: staying in the
+#   sandbox by mistake is harmless, leaving it is not.
+# @arg $1 string Command
+# @exitcode 0 Every segment is one of them, and at least one is excluded
+#######################################
+function _is_excluded {
+  local command segments
+  dybatpho::expect_args command -- "$@"
+  local LC_ALL=C
+  # Substitutions, and the quotes where a backslash escapes a single quote.
+  [[ ! "${command}" =~ \`|\$[\(\'] ]] || return 1
+  # Quoted strings and escapes become a letter, from left to right. A comment is
+  # kept: it may hold a quote that hides the next line. Harmless redirects go,
+  # and each command gets a line of its own.
+  segments="$(sed -Ez "s/'[^']*'|\"([^\"\\]|\\\\.)*\"|\\\\.|((^|[[:space:];&|])#[^\n]*)/Q\2/g
+    s#(2>&1|[0-9&]?>>?[[:blank:]]*/dev/null)([[:space:];&|]|\$)#\2#g
+    s/[;&|]/\n/g" <<< "${command}")"
+  [[ "${segments}" != *[\"\'\<\>\(\)]* ]] || return 1
+  ! grep -Evq "^[[:space:]]*((${EXCLUDED}|${COMPANIONS})([[:space:]]|\$)|\$)" <<< "${segments}" \
+    && grep -Eq "^[[:space:]]*(${EXCLUDED})([[:space:]]|\$)" <<< "${segments}"
+}
+
+#######################################
 # @description Judge a shell command
 #   The secret path check is a backstop, not a fence: it reads the words of
 #   the command line, so a glob, a variable, a `cd` or a script gets past it.
@@ -225,7 +244,7 @@ function _command_paths {
 #######################################
 function _judge_command {
   local input command base refusal denied
-  local overwrite='{}'
+  local -a overwrite=()
   dybatpho::expect_args input -- "$@"
   # dcg allows a call whose command it cannot find.
   command="$(dybatpho::json_get "${input}" '.toolCall.args.CommandLine | strings')"
@@ -239,18 +258,17 @@ function _judge_command {
 {{- else }}
   # No dcg on this machine: the ask rules of settings.json stand alone.
 {{- end }}
-  # On a call already leaving the sandbox this changes nothing.
-  if [[ "${command//$'\n'/;}" =~ ${UNSANDBOXED} ]]; then
-    overwrite='{"BypassSandbox":true}'
+  if _is_excluded "${command}"; then
+    overwrite=(overwrite:json '{"BypassSandbox":true}')
   fi
   base="$(dybatpho::json_get "${input}" '.cwd // ""')"
   base="$(_absolute "$(dybatpho::json_get "${input}" '.toolCall.args.Cwd // "."')" "${base}")"
   denied="$(_command_paths "${command}" "${base}" | _first_denied)"
   if [[ -n "${denied}" ]]; then
-    _ask "The command names ${denied}, which may hold credentials." "${overwrite}"
+    _ask "The command names ${denied}, which may hold credentials." ${overwrite[@]+"${overwrite[@]}"}
     return 0
   fi
-  dybatpho::json_object overwrite:json "${overwrite}"
+  dybatpho::json_object ${overwrite[@]+"${overwrite[@]}"}
 }
 
 #######################################
@@ -285,7 +303,7 @@ function _judge_task {
   action="$(dybatpho::json_get "${input}" '.toolCall.args.Action // ""')"
   case "${action}" in
     list | kill | status) printf '{}\n' ;;
-    *) _ask "Input to a running command is not checked by dcg." '{}' ;;
+    *) _ask "Input to a running command is not checked by dcg." ;;
   esac
 }
 
