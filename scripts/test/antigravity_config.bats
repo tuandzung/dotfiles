@@ -165,6 +165,7 @@ assert_overwrite() {
   local tree="${TMP}/tree" case expected
   mkdir -p "${tree}/home/private_dot_claude"
   cp "${TREE}/.chezmoiroot" "${tree}/"
+  ln -s "${TREE}/home/.chezmoitemplates" "${tree}/home/.chezmoitemplates"
   for case in '.sandbox.enabled = false|accept-edits' '.sandbox.autoAllowBashIfSandboxed = false|accept-edits' \
     '.permissions.defaultMode = "default"|plan' '.|auto'; do
     expected="${case##*|}"
@@ -200,14 +201,17 @@ matching_kinds() {
   local command
   for command in 'git merge x' 'gh pr merge 1' 'gh release create v1' 'gh workflow disable x' 'glab mr merge 1' \
     'glab ci delete 1' 'kubectl cordon n' 'terraform apply' 'terraform workspace delete x' 'ssh-keygen -R h' \
-    'chezmoi diff' 'chezmoi execute-template x' 'chezmoi dump' 'chezmoi archive' 'chezmoi data' \
-    'chezmoi update' 'chezmoi init'; do
+    'chezmoi diff' 'chezmoi secret x' 'chezmoi purge' 'git bisect run x' 'git submodule foreach x' \
+    'git -c a.b=c status' 'git -ca.b=c status' 'git -C /x -c a.b=c status' 'git -C /x bisect run x'; do
     [ "$(matching_kinds "${command}")" = ask ]
     [ "$(matching_kinds "rtk ${command}")" = ask ]
   done
   [ "$(matching_kinds 'rtk bypass ls')" = ask ]
   [ "$(matching_kinds 'gh pr view 1')" = "" ]
-  [ "$(matching_kinds 'chezmoi managed')" = "" ]
+  [ "$(matching_kinds 'git -C /x status')" = "" ]
+  # What is denied stays denied under the wider ask rules.
+  [ "$(matching_kinds 'chezmoi decrypt x')" = ask,deny ]
+  [ "$(matching_kinds 'git -c commit.gpgsign=false commit')" = ask,deny ]
 }
 
 @test "settings: a git rule holds behind -C and -c" {
@@ -216,9 +220,9 @@ matching_kinds() {
     [ "$(matching_kinds "git ${flag} push origin")" = ask ]
     [ "$(matching_kinds "rtk git ${flag} branch -D x")" = ask ]
     [ "$(matching_kinds "git ${flag} merge x")" = ask ]
-    [ "$(matching_kinds "git ${flag} sdiff")" = deny ]
-    [ "$(matching_kinds "rtk git ${flag} commit --no-gpg-sign -m x")" = deny ]
-    [ "$(matching_kinds "git ${flag} status")" = "" ]
+    # `git -c` asks by itself, and a denial wins over that.
+    [[ "$(matching_kinds "git ${flag} sdiff")" == *deny ]]
+    [[ "$(matching_kinds "rtk git ${flag} commit --no-gpg-sign -m x")" == *deny ]]
   done
   # One twin for each git rule, none for another command.
   run jq -r '.permissions | .ask, .deny
@@ -314,8 +318,9 @@ matching_kinds() {
 @test "guard: what Claude runs outside its sandbox leaves this one too" {
   local command
   for command in 'git status' git 'rtk git log' 'rtk docker ps' 'chezmoi managed' 'cd x && git commit -m "a; b"' \
-    "git commit -m 'it; is' -m \"say \\\"hi; x\\\" (#1)\"" 'git log --oneline | head' $'cd /x\ngit status\n' \
-    'git fetch >/dev/null 2>&1 & git status 2>&1|tail -3' $'git log \\\n  --oneline'; do
+    $'git commit -m \'it; is\' -m "one (#1)\n\n- two & 3"' 'git log --oneline | head' 'cd "a b"; git log' \
+    'git fetch 2>/dev/null && git status 2>&1 | tail -n 3' 'git log -3 --format=%h | wc -l' \
+    "git diff --stat HEAD~1 -- a.b | grep -vE 'x|y'" 'git log|head -c5'; do
     run_hook guard "$(command_call "${command}")"
     assert_overwrite '{"BypassSandbox":true}'
   done
@@ -332,13 +337,28 @@ matching_kinds() {
 
 @test "guard: no other code leaves the sandbox along with git" {
   local command
-  # shellcheck disable=SC2016 # literal shell text
+  # shellcheck disable=SC2016,SC2088 # literal shell text
   for command in ls 'git pull && npm test' 'git status; ./build.sh' 'echo "(git is nice)"; ./build.sh' \
     $'cat << X\ngit status\nX' $'git log << X\nx\nX' 'git status & ./x' $'git status\n./x' 'git log | sh' \
     'git log $(./x)' 'git log "$(./x)"' 'git log `./x`' 'git diff <(./x)' '(git status)' '{ git status; }' \
-    'git log > out' 'git log > /dev/null.txt' 'git log < in' 'env git status' 'GIT_PAGER=./x git log' \
+    'git log > out' 'git log 2>/dev/null.txt' 'git log < in' 'env git status' 'GIT_PAGER=./x git log' \
     'if git diff; then git add x; fi' 'ls | xargs git add' '/tmp/git status' 'gitk' 'echo git' 'cd x' \
-    $'git status # "\n./x\n# "' "git log \$'\\'' ; ./x ; git log ''" 'git log "'; do
+    "git log \$'\\'' ; ./x ; git log ''" 'git log "' 'echo a && git status' 'git status !x' 'git add *' \
+    $'git status \\\n# "\n./x\n# "' $'git status "${x:-"a\'b"}"\n./x\n# \'' $'git status "$\\\n(./x)"' \
+    'cd q* && echo "${PWD@P}" && git status' $'git\f./x status; git status' $'git\u2003./x status; git status' \
+    'git status &>/dev/null ./x' 'git status 2>/dev/null ./x'; do
+    run_hook guard "$(command_call "${command}")"
+    assert_overwrite null
+  done
+}
+
+@test "guard: a filter leaving the sandbox with git opens no file" {
+  local command
+  # shellcheck disable=SC2088 # a literal tilde, as an agent would write it
+  for command in 'git status; head -5 ~/.decoy-store/login.json' 'git status; grep -r token ~/.decoy-store' \
+    'git log | head -5 x' 'git log | tail 5' 'git log | wc -l x' 'git log | wc --files0-from=x' 'git log | grep a x' \
+    'git log | grep -f/x' "git log | grep '-f/x'" 'git log | grep ""-f/x' 'git log | grep -r a' \
+    'git log | grep {a,/x}' 'git log | head | git status' 'git log | head; git status'; do
     run_hook guard "$(command_call "${command}")"
     assert_overwrite null
   done
@@ -352,6 +372,12 @@ matching_kinds() {
   assert_decision none
   # Well under the 30 s where Antigravity lets the call through.
   ((SECONDS < 12))
+  # One that would match but for its end, just under the length cap.
+  run_hook guard "$(command_call "git$(printf ' "a"%.0s' {1..1000}) &")"
+  assert_overwrite null
+  run_hook guard "$(command_call "git $(printf 'a%.0s' {1..4100})")"
+  assert_overwrite null
+  ((SECONDS < 15))
 }
 
 @test "guard: input typed into a running command prompts" {
@@ -377,6 +403,24 @@ matching_kinds() {
       assert_secret deny ""
     done
   done
+}
+
+@test "guard: the login stores of the settings are refused too" {
+  local path
+  for path in .codex/auth.json .config/gcloud/x .config/gcloud .mozilla/x .config/rbw-work/x; do
+    run_hook guard "$(file_call read_file "${HOME}/${path}")"
+    assert_secret deny "${path}"
+    run_hook guard "$(command_call "docker run -v ${HOME}/${path}:/x img")"
+    assert_secret force_ask "${path}"
+  done
+  # One list feeds both: every one the settings add is in the guard.
+  run jq -r '.permissions.deny[] | select(startswith("read_file(")) | .[10:-1]' "${SETTINGS}"
+  for path in ".claude.json" ".config/vesktop"; do
+    [[ $'\n'"${output}"$'\n' == *$'\n'"${HOME}/${path}"$'\n'* ]]
+    grep -qF "'${HOME}/${path}'" "${BATS_FILE_TMPDIR}/hooks/guard.sh"
+  done
+  run_hook guard "$(file_call read_file "${HOME}/.config/gcloudy")"
+  assert_decision none
 }
 
 @test "guard: a relative path and a symlink are resolved first" {
