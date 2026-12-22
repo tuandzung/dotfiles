@@ -17,8 +17,8 @@
   it only prompts when one is named, and nothing in the sandbox blocks them.
   The sandbox takes its mounts and its network allowlist from these rules too.
 
-  Claude's excludedCommands are the guard's work too: it sends those commands
-  out of the sandbox.
+  Claude's excludedCommands are the guard's work too: it takes a command line
+  made only of those out of the sandbox.
 
   Not ported: env, cleanupPeriodDays, remoteControlAtStartup and
   disableBypassPermissionsMode have no counterpart; model, effort and theme
@@ -92,13 +92,18 @@
   and files outside the workspace are read without a prompt.
 
   First, what the destructive-commands rules say to ask about and the shared
-  ask list does not name.
+  ask list does not name, and the chezmoi commands that print decrypted
+  secrets or write the home: the guard takes them out of the sandbox.
 */ -}}
 {{- range list "git merge" "gh pr merge" "gh release create" "gh workflow disable"
       "glab mr merge" "glab ci delete" "kubectl cordon" "terraform apply"
-      "terraform workspace delete" "ssh-keygen -R" }}
+      "terraform workspace delete" "ssh-keygen -R"
+      "chezmoi diff" "chezmoi execute-template" "chezmoi dump" "chezmoi archive"
+      "chezmoi data" "chezmoi update" "chezmoi init" }}
 {{-   $_ := set $rules "ask" (concat $rules.ask (list (printf "command(%s)" .) (printf "command(rtk %s)" .))) }}
 {{- end -}}
+{{- /* The current name of `rtk proxy`: it runs any command past every rule. */ -}}
+{{- $_ := set $rules "ask" (append $rules.ask "command(rtk bypass)") -}}
 {{- /*
   A rule matches word by word from the start, so `git -C dir push` is none of
   `git push`. Each git rule gets a twin with one `-C` or `-c` in between.
@@ -125,7 +130,7 @@
       ".claude.json" ".codex/auth.json" ".gemini/oauth_creds.json" ".gemini/config/mcp_config.json"
       ".local/share/opencode/auth.json" ".config/github-copilot"
       ".config/gcloud" ".azure" ".config/glab-cli" ".terraform.d/credentials.tfrc.json"
-      ".mc" ".config/rbw" ".cache/rbw" ".local/share/rbw" ".config/steamguard-cli"
+      ".mc" ".config/steamguard-cli"
       ".config/spotify-player" ".cache/spotify-player" ".cache/ncspot"
       ".config/mise/conf.d/env.toml" ".config/fish/secret.fish" ".config/mcphub/servers.json"
       "Working/Enterprise/TCV/.mc" "Working/Enterprise/TCV/.jira"
@@ -133,6 +138,13 @@
       ".config/thunderbird" ".config/google-chrome" ".config/chromium"
       ".config/BraveSoftware" ".config/vesktop" }}
 {{-   $_ := set $rules "deny" (append $rules.deny (printf "read_file(%s/%s)" $home .)) }}
+{{- end -}}
+
+{{- /* rbw keeps each RBW_PROFILE in directories of its own. */ -}}
+{{- range $dir := list ".config" ".cache" ".local/share" }}
+{{-   range list "rbw" "rbw-enterprise_tcv" "rbw-enterprise_TCV" "rbw-work" }}
+{{-     $_ := set $rules "deny" (append $rules.deny (printf "read_file(%s/%s/%s)" $home $dir .)) }}
+{{-   end }}
 {{- end -}}
 
 {{- /*
