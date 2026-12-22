@@ -11,7 +11,10 @@
 #   One made only of commands Claude runs outside its sandbox leaves this one
 #   too, where the permission rules and the user (in auto mode, a model) judge
 #   it. In the sandbox .git is read-only, so git can only fail there, or show
-#   the tracked but hidden secrets/ as deleted.
+#   the tracked but hidden secrets/ as deleted. Known limit: a
+#   sandboxed command can write a repository of its own, say under /tmp, whose
+#   config (core.fsmonitor) or hooks name a program; `git status` there, out of
+#   the sandbox, then runs it.
 # - `manage_task` types into a running command, past dcg, so input prompts.
 # - `read_file`, `write_file` and `edit_file` are refused on the paths of
 #   Claude's Read and Edit deny rules, whose globs Antigravity's own permission
@@ -40,21 +43,35 @@ dybatpho::register_common_handlers
 {{-     end }}
 {{-   end }}
 {{- end -}}
-# The Read and Edit deny rules of the shared policy, as bash patterns.
+{{- range (includeTemplate "antigravity/login-stores.yaml" . | fromYaml).stores }}
+{{-   $store := printf "%s/%s" $.chezmoi.homeDir . }}
+{{-   $patterns = concat $patterns (list $store (printf "%s/*" $store)) }}
+{{- end -}}
+# The Read and Edit deny rules of the shared policy and the login stores of
+# antigravity/login-stores.yaml, as bash patterns.
 readonly DENIED_PATHS=(
 {{- range $patterns | uniq }}
   {{ . | squote }}
 {{- end }}
 )
 {{- /* `git *` is the command git. The rtk hook also rewrites docker. */}}
-{{- $excluded := list "rtk[[:blank:]]+docker" }}
+{{- $excluded := list "rtk +docker" }}
 {{- range $claude.sandbox.excludedCommands }}
-{{-   $excluded = append $excluded (. | trimSuffix " *" | regexQuoteMeta | replace " " "[[:blank:]]+") }}
+{{-   $excluded = append $excluded (. | trimSuffix " *" | regexQuoteMeta | replace " " " +") }}
 {{- end }}
 
-# Claude's sandbox.excludedCommands, and what may stand next to them.
-readonly EXCLUDED='{{ join "|" $excluded }}'
-readonly COMPANIONS='cd|echo|head|tail|wc|grep'
+# The only command lines that leave the sandbox: Claude's
+# sandbox.excludedCommands joined by `&&` or `;`, after at most one `cd`, into
+# at most one filter that opens no file. A strict pattern, not a parser: what
+# it does not match stays in the sandbox, which is always safe.
+# shellcheck disable=SC2016 # the characters themselves
+readonly WORD='([A-Za-z0-9._/:@=,+%^~-]|"[^"$`\!]*"|'"'[^']*')+"
+# shellcheck disable=SC2016 # the characters themselves
+readonly PATTERN='([A-Za-z0-9._/:@=,+%^~]|"[^"$`\!-][^"$`\!]*"|'"'[^'-][^']*')(${WORD})?"
+readonly COMMANDS='{{ join "|" $excluded }}'
+readonly EXCLUDED="(${COMMANDS})( +${WORD})*( +2>(&1|/dev/null))?"
+readonly FILTER="((head|tail)( +-([nc] *[+-]?)?[0-9]+)*|wc( +-[lwcmL]+)*|grep( +-[ivnEFcowq]+)* +${PATTERN})"
+readonly UNSANDBOXED="^(cd +${WORD} *(&&|;) *)?${EXCLUDED}( *(&&|;) *${EXCLUDED})*( *[|] *${FILTER})? *\$"
 {{- if lookPath "dcg" }}
 
 # The longest command dcg reads, in bytes, and the time it gets, in ms.
@@ -210,28 +227,16 @@ function _command_paths {
 }
 
 #######################################
-# @description Tell whether a command line holds nothing but excluded commands
-#   and their companions, so that no other code leaves the sandbox with them.
-#   Anything it cannot read for certain counts as other code: staying in the
-#   sandbox by mistake is harmless, leaving it is not.
+# @description Tell whether a command line may leave the sandbox
 # @arg $1 string Command
-# @exitcode 0 Every segment is one of them, and at least one is excluded
+# @exitcode 0 It is short and matches UNSANDBOXED
 #######################################
-function _is_excluded {
-  local command segments
+function _is_unsandboxed {
+  local command
   dybatpho::expect_args command -- "$@"
+  # Bytes, and only ASCII letters and blanks, whatever the locale.
   local LC_ALL=C
-  # Substitutions, and the quotes where a backslash escapes a single quote.
-  [[ ! "${command}" =~ \`|\$[\(\'] ]] || return 1
-  # Quoted strings and escapes become a letter, from left to right. A comment is
-  # kept: it may hold a quote that hides the next line. Harmless redirects go,
-  # and each command gets a line of its own.
-  segments="$(sed -Ez "s/'[^']*'|\"([^\"\\]|\\\\.)*\"|\\\\.|((^|[[:space:];&|])#[^\n]*)/Q\2/g
-    s#(2>&1|[0-9&]?>>?[[:blank:]]*/dev/null)([[:space:];&|]|\$)#\2#g
-    s/[;&|]/\n/g" <<< "${command}")"
-  [[ "${segments}" != *[\"\'\<\>\(\)]* ]] || return 1
-  ! grep -Evq "^[[:space:]]*((${EXCLUDED}|${COMPANIONS})([[:space:]]|\$)|\$)" <<< "${segments}" \
-    && grep -Eq "^[[:space:]]*(${EXCLUDED})([[:space:]]|\$)" <<< "${segments}"
+  ((${#command} <= 4096)) && [[ "${command}" =~ ${UNSANDBOXED} ]]
 }
 
 #######################################
@@ -258,7 +263,7 @@ function _judge_command {
 {{- else }}
   # No dcg on this machine: the ask rules of settings.json stand alone.
 {{- end }}
-  if _is_excluded "${command}"; then
+  if _is_unsandboxed "${command}"; then
     overwrite=(overwrite:json '{"BypassSandbox":true}')
   fi
   base="$(dybatpho::json_get "${input}" '.cwd // ""')"
