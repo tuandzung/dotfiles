@@ -211,6 +211,9 @@ policy:
       - "Bash(rtk git clean *)"
       - "Bash(git branch -D *)"
       - "Bash(rtk git branch -D *)"
+      # dcg lets a plain rebase through and leaves the question to these.
+      - "Bash(git rebase:*)"
+      - "Bash(rtk git rebase:*)"
       - "Bash(git tag -d *)"
       - "Bash(rtk git tag -d *)"
       - "Bash(git stash drop:*)"

@@ -1,0 +1,33 @@
+[general]
+# Past its budget dcg allows the command, and the default 200 ms runs out with
+# this many packs: `terraform destroy` went through.
+hook_timeout_ms = 5000
+
+[packs]
+enabled = [
+  "cicd.github_actions",      # Blocks destructive GitHub Actions operations like deleting workflows and workflow runs.
+  "cicd.gitlab_ci",           # Blocks destructive GitLab CI operations like deleting pipelines and jobs.
+  "cloud.gcp",                # Blocks destructive GCP operations like instances delete, sql instances delete, and gsutil rm -r
+  "containers.compose",       # Blocks destructive Docker Compose operations like 'down -v' which removes volumes
+  "containers.docker",        # Blocks docker system prune
+  "database",                 # Blocks DROP TABLE, TRUNCATE
+  "infrastructure.terraform", # Blocks terraform destroy
+  "kubernetes",               # Blocks destructive Kubernetes operations like deleting namespaces, pods, and deployments.
+  "package_managers",         # Blocks dangerous package manager operations like publishing packages and removing critical system packages
+  "platform.github",          # Blocks dangerous GitHub operations like deleting projects, releases, protected branches, and webhooks.
+  "platform.gitlab",          # Blocks dangerous GitLab operations like deleting projects, releases, protected branches, and webhooks.
+  "remote",                   # Blocks destructive remote operations like deleting remote servers, removing SSH keys, and wiping remote directories.
+  "storage.gcs",              # Blocks destructive GCS operations like bucket removal, object deletion, and recursive deletes.
+  "storage.minio",            # Blocks destructive MinIO operations like bucket removal, object deletion, and admin operations.
+  "strict_git",               # Blocks destructive Git operations like git push --force, git cherry-pick, or direct push to main/master.
+  "system",                   # Blocks destructive system operations like rm -rf, dd, and mkfs.
+]
+
+[overrides]
+# Merging a finished branch starts with a rebase (see the git-conventions
+# agent rule). Only a plain one, alone in its command: loosening the rule
+# itself in `policy.rules` also loosens whatever is chained after the rebase.
+# dcg does not prompt here; the ask rule in ai/ai-data.yaml.tmpl does.
+allow = [
+  '^(rtk )?git rebase( (--onto|--abort|--continue|--skip|[\w.][\w./@~^-]*))+$',
+]
