@@ -5,7 +5,7 @@
   Antigravity runs the tool call when a PreToolUse hook crashes, is missing or
   prints a decision it does not know, so the guard command ends in a deny
   that holds whatever happened to the script. A timeout still lets the call
-  through; dcg gives up on its own well before it (hook_timeout_ms).
+  through; the guard gives up on its own, with a deny, well before it.
 
   Not ported, on purpose:
   - rtk PreToolUse hook: its own Antigravity plugin (config/plugins/rtk) has it.
@@ -22,7 +22,7 @@
 {{- $lint := printf "bash %s/lint-shell.sh" $hooks -}}
 {{- dict
       "guard" (dict "PreToolUse" (list (dict
-        "matcher" "run_command|read_file|write_file|edit_file"
+        "matcher" "run_command|manage_task|read_file|write_file|edit_file"
         "hooks" (list (dict "type" "command" "command" $guard "timeout" 30)))))
       "lint-shell" (dict "PostToolUse" (list (dict
         "matcher" "write_file|edit_file"

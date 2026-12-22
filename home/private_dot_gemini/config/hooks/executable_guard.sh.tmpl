@@ -5,7 +5,10 @@
 #
 # - `run_command` goes to dcg, as in Claude's PreToolUse hook. dcg answers
 #   `block`, a word Antigravity does not know and would treat as a broken
-#   hook, letting the command run; it is turned into `deny` here.
+#   hook, letting the command run; it is turned into `deny` here. dcg also
+#   allows whatever it could not judge, so each way it gives up is a `deny`.
+#   A command that names a secret path (see below) prompts the user.
+# - `manage_task` types into a running command, past dcg, so input prompts.
 # - `read_file`, `write_file` and `edit_file` are refused on the paths of
 #   Claude's Read and Edit deny rules, whose globs Antigravity's own permission
 #   rules cannot express.
@@ -32,6 +35,11 @@ readonly DENIED_PATHS=(
   {{ . | squote }}
 {{- end }}
 )
+{{- if lookPath "dcg" }}
+
+# The longest command dcg reads, in bytes, and the time it gets, in ms.
+readonly DCG_MAX_BYTES=65536 DCG_BUDGET_MS=4000
+{{- end }}
 
 #######################################
 # @description Print the decision refusing a tool call
@@ -43,29 +51,173 @@ function _deny {
   dybatpho::expect_args reason -- "$@"
   dybatpho::json_object decision deny reason "${reason}"
 }
+
+#######################################
+# @description Print the decision that prompts the user, whatever was allowed before
+# @arg $1 string Reason shown to the user
+# @stdout Hook output
+#######################################
+function _ask {
+  local reason
+  dybatpho::expect_args reason -- "$@"
+  dybatpho::json_object decision force_ask reason "${reason}"
+}
 {{- if lookPath "dcg" }}
 
 #######################################
 # @description Judge a shell command with dcg
 # @arg $1 string Hook input
+# @arg $2 string The command in it
+# @stdout Hook output refusing the command, nothing when dcg passes it
+#######################################
+function _judge_with_dcg {
+  local input command verdict errors error_file started
+  dybatpho::expect_args input command -- "$@"
+  local LC_ALL=C
+  if ((${#command} > DCG_MAX_BYTES)); then
+    _deny "The command is too long for dcg to check. Put it in a script file, or split it."
+    return 0
+  fi
+
+  dybatpho::create_temp error_file ".log"
+  started="${SECONDS}"
+  # A dcg that has gone missing fails here, and so refuses the command.
+  verdict="$(DCG_FAIL_CLOSED=1 DCG_HOOK_TIMEOUT_MS="${DCG_BUDGET_MS}" dcg 2> "${error_file}" <<< "${input}")"
+  if [[ -n "${verdict}" ]]; then
+    [[ "$(dybatpho::json_get "${verdict}" '.decision // ""')" != "allow" ]] || return 0
+    _deny "$(dybatpho::json_get "${verdict}" '.reason // "Refused by dcg"')"
+    return 0
+  fi
+  # Out of time, dcg allows the command without a word on any channel. The
+  # clock is the only trace: a normal run takes well under a second. SECONDS
+  # counts whole seconds, so a full budget shows as at least one less.
+  # Its separate limit on scanning heredoc bodies cannot be seen from here.
+  errors="$(< "${error_file}")"
+  if ((SECONDS - started >= DCG_BUDGET_MS / 1000 - 1)) \
+    || [[ "${errors,,}" =~ fail-open|allowing\ command|timed\ out|timeout|budget ]]; then
+    _deny "dcg gave up before it had checked the command. Try once more, then tell the user."
+  fi
+}
+{{- end }}
+
+#######################################
+# @description Print the absolute path of a word, symlinks and dots left in
+# @arg $1 string Path, `~/` path or `file:` URL
+# @arg $2 string Directory a relative path starts from
+# @stdout Absolute path
+#######################################
+function _absolute {
+  local path base
+  dybatpho::expect_args path base -- "$@"
+  if [[ "${path,,}" == file:* ]]; then
+    path="${path:5}"
+    # `file://host/x` and `file:///x`: drop the host, which may be empty.
+    if [[ "${path}" == //* ]]; then
+      path="${path#//}"
+      path="/${path#*/}"
+    fi
+    path="${path%%[?#]*}"
+    # In a path a plus is a plus; url_decode reads it as a space.
+    path="$(dybatpho::url_decode "${path//+/%2B}")"
+  fi
+  # shellcheck disable=SC2088 # a literal tilde the agent may have written
+  [[ "${path}" != "~/"* ]] || path="${HOME}/${path#"~/"}"
+  [[ "${path}" == /* ]] || path="${base}/${path}"
+  printf '%s\n' "${path}"
+}
+
+#######################################
+# @description Print the first path the policy denies
+# @noargs
+# @stdin Absolute paths, NUL-terminated
+# @stdout The denied path as it resolves, nothing when all are fine
+#######################################
+function _first_denied {
+  local list lexical physical candidate pattern
+  dybatpho::create_temp list ".list"
+  # The root is always listed: without a word, realpath fails.
+  printf '/\0' > "${list}"
+  cat >> "${list}"
+  # Once with `..` removed as text, once as the kernel walks it, where
+  # `link/..` is the parent of the link's target. The second fails on a
+  # symlink loop, which no tool can open either.
+  lexical="$(xargs -0 realpath -ms -- < "${list}" | sort -u)"
+  physical="$(xargs -0 realpath -m -- < "${list}" 2> /dev/null | sort -u || true)"
+  while IFS= read -r candidate; do
+    # Antigravity lets the call through when the hook times out, at 30 s.
+    ((SECONDS < 15)) || dybatpho::die "too many paths to check in time"
+    for pattern in "${DENIED_PATHS[@]}"; do
+      # The trailing slash lets a `dir/**` rule cover the directory itself.
+      # shellcheck disable=SC2053 # the right side is a pattern on purpose
+      if [[ "${candidate}" == ${pattern} || "${candidate}/" == ${pattern} ]]; then
+        printf '%s\n' "${candidate}"
+        return 0
+      fi
+    done
+  done <<< "${lexical}"$'\n'"${physical}"
+}
+
+#######################################
+# @description Print the words of a command that could be paths, made absolute
+# @arg $1 string Command
+# @arg $2 string Directory it runs in
+# @stdout Absolute paths, NUL-terminated
+#######################################
+function _command_paths {
+  local command base word
+  dybatpho::expect_args command base -- "$@"
+  local -a words=()
+  # shellcheck disable=SC2016 # the variable as the agent wrote it
+  command="${command//'${HOME}'/"${HOME}"}"
+  # shellcheck disable=SC2016 # the variable as the agent wrote it
+  command="${command//'$HOME'/"${HOME}"}"
+  # Quotes and backslashes go first: `.en"vrc"` is one word to the shell.
+  command="$(tr -d "\"'\\\\" <<< "${command}" | tr ';|&<>()`=:' ' ')"
+  read -r -d '' -a words <<< "${command}" || true
+  for word in ${words[@]+"${words[@]}"}; do
+    # Only a tilde needs more than the prefix; a subshell per word is slow.
+    # shellcheck disable=SC2088 # a literal tilde the agent wrote
+    if [[ "${word}" == "~/"* ]]; then
+      word="$(_absolute "${word}" "${base}")"
+    elif [[ "${word}" != /* ]]; then
+      word="${base}/${word}"
+    fi
+    printf '%s\0' "${word}"
+  done
+}
+
+#######################################
+# @description Judge a shell command
+#   The secret path check is a backstop, not a fence: it reads the words of
+#   the command line, so a glob, a variable, a `cd` or a script gets past it.
+#   A word is also only a hint of a path, hence a prompt rather than a refusal.
+# @arg $1 string Hook input
 # @stdout Hook output
 #######################################
 function _judge_command {
-  local input verdict decision
+  local input command base refusal denied
   dybatpho::expect_args input -- "$@"
-  # A dcg that has gone missing fails here, and so refuses the command.
-  verdict="$(dcg 2> /dev/null <<< "${input}")"
-  if [[ -z "${verdict}" ]]; then
-    printf '{}\n'
+  # dcg allows a call whose command it cannot find.
+  command="$(dybatpho::json_get "${input}" '.toolCall.args.CommandLine | strings')"
+  [[ -n "${command}" ]] || dybatpho::die "the tool call names no command"
+{{- if lookPath "dcg" }}
+  refusal="$(_judge_with_dcg "${input}" "${command}")"
+  if [[ -n "${refusal}" ]]; then
+    printf '%s\n' "${refusal}"
     return 0
   fi
-  decision="$(dybatpho::json_get "${verdict}" '.decision // ""')"
-  case "${decision}" in
-    allow) printf '{}\n' ;;
-    *) _deny "$(dybatpho::json_get "${verdict}" '.reason // "Refused by dcg"')" ;;
-  esac
-}
+{{- else }}
+  # No dcg on this machine: the ask rules of settings.json stand alone.
 {{- end }}
+  base="$(dybatpho::json_get "${input}" '.cwd // ""')"
+  base="$(_absolute "$(dybatpho::json_get "${input}" '.toolCall.args.Cwd // "."')" "${base}")"
+  denied="$(_command_paths "${command}" "${base}" | _first_denied)"
+  if [[ -n "${denied}" ]]; then
+    _ask "The command names ${denied}, which may hold credentials."
+    return 0
+  fi
+  printf '{}\n'
+}
 
 #######################################
 # @description Refuse a file tool on a path the policy denies
@@ -73,33 +225,34 @@ function _judge_command {
 # @stdout Hook output
 #######################################
 function _judge_path {
-  local input path cwd resolved candidate pattern
+  local input path base denied
   dybatpho::expect_args input -- "$@"
   # A call without a path is one this hook does not understand: fail it.
-  path="$(dybatpho::json_get "${input}" '.toolCall.args.Path // ""')"
+  path="$(dybatpho::json_get "${input}" '.toolCall.args.Path | strings')"
   [[ -n "${path}" ]] || dybatpho::die "the tool call names no path"
-  cwd="$(dybatpho::json_get "${input}" '.cwd // ""')"
-  if [[ "${path}" == file://* ]]; then
-    path="$(dybatpho::url_decode "${path#file://}")"
+  base="$(dybatpho::json_get "${input}" '.cwd // ""')"
+  path="$(_absolute "${path}" "${base}")"
+  denied="$(printf '%s\0' "${path}" | _first_denied)"
+  if [[ -n "${denied}" ]]; then
+    _deny "${denied} may hold credentials and is off limits. Do not work around this; ask the user."
+    return 0
   fi
-  # shellcheck disable=SC2088 # a literal tilde the agent may have written
-  [[ "${path}" != "~/"* ]] || path="${HOME}/${path#"~/"}"
-  [[ "${path}" == /* ]] || path="${cwd}/${path}"
-  # Once as written with `..` removed, once with every symlink followed.
-  path="$(realpath -ms -- "${path}")"
-  resolved="$(realpath -m -- "${path}")"
-
-  # The trailing slash lets a `dir/**` rule cover the directory itself.
-  for candidate in "${path}" "${path}/" "${resolved}" "${resolved}/"; do
-    for pattern in "${DENIED_PATHS[@]}"; do
-      # shellcheck disable=SC2053 # the right side is a pattern on purpose
-      if [[ "${candidate}" == ${pattern} ]]; then
-        _deny "${path} may hold credentials and is off limits. Do not work around this; ask the user."
-        return 0
-      fi
-    done
-  done
   printf '{}\n'
+}
+
+#######################################
+# @description Prompt before input is typed into a running command
+# @arg $1 string Hook input
+# @stdout Hook output
+#######################################
+function _judge_task {
+  local input action
+  dybatpho::expect_args input -- "$@"
+  action="$(dybatpho::json_get "${input}" '.toolCall.args.Action // ""')"
+  case "${action}" in
+    list | kill | status) printf '{}\n' ;;
+    *) _ask "Input to a running command is not checked by dcg." ;;
+  esac
 }
 
 #######################################
@@ -113,11 +266,8 @@ function _decide {
   tool="$(dybatpho::json_get "${input}" '.toolCall.name // ""')"
   [[ -n "${tool}" ]] || dybatpho::die "the hook input names no tool"
   case "${tool}" in
-{{- if lookPath "dcg" }}
     run_command) _judge_command "${input}" ;;
-{{- else }}
-    # No dcg on this machine: the ask rules of settings.json stand alone.
-{{- end }}
+    manage_task) _judge_task "${input}" ;;
     read_file | write_file | edit_file) _judge_path "${input}" ;;
     *) printf '{}\n' ;;
   esac
