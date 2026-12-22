@@ -1,0 +1,21 @@
+#!{{ .bash }}
+# @file install-aicman
+# @brief Write the aicman config into every installed AI coding Harness
+# @description Runs again whenever the rendered aicman config or the set of
+# installed Harnesses below changes. aicman keeps servers added by hand and
+# entries edited by hand; `aicman install --adopt` takes over the former.
+# config={{ includeTemplate "dot_config/aicman/config.yaml.tmpl" . | sha256sum }}
+# aicman={{ lookPath "aicman" }}
+# claude={{ lookPath "claude" }}
+# gemini={{ lookPath "gemini" }}
+# codex={{ lookPath "codex" }}
+# opencode={{ lookPath "opencode" }}
+# antigravity={{ lookPath "antigravity" }}
+. "{{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh"
+dybatpho::register_common_handlers
+
+if ! dybatpho::is command aicman; then
+  dybatpho::warn "aicman is not installed, so no MCP server was registered: mise use -g github:tuandzung/aicman"
+  exit 0
+fi
+aicman install

@@ -123,10 +123,9 @@ agent_tiers:
   search-specialist: fast
   data-researcher: fast
 
-# MCP servers registered into every installed agent through its own
-# `mcp add` (run_onchange_after_05-register-mcp.sh, scripts/lib/agent_mcp.sh):
-# no agent's settings file is templated, and servers added by hand under
-# other names are left alone.
+# MCP servers aicman writes into every installed agent
+# (run_onchange_after_05-install-aicman.sh): no agent's settings file is
+# templated for them, and servers added by hand are left alone.
 mcp:
   # laya-mcp shares one loopback laya-serve between every session instead
   # of loading the checkpoints (~3.4 GB) in each one (scripts/lib/laya_mcp.sh).
@@ -137,7 +136,7 @@ mcp:
       HF_HUB_DISABLE_TELEMETRY: "1"
     # Community servers from the official modelcontextprotocol registry (and
     # Upstash's context7), pinned. Node servers run via bunx, Python via uvx,
-    # github via docker. An agent missing the launcher is skipped by the hook.
+    # github via docker.
     # uv (exclude-newer) and bun (minimum-release-age) refuse any release
     # younger than 7 days, so a pin must be at least that old or the server
     # never starts; the "MCP pins clear the cooldown" bats test checks it.

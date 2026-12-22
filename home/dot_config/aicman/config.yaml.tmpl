@@ -2,8 +2,8 @@
   aicman (github.com/tuandzung/aicman): one declarative config for the MCP
   servers and settings of every AI coding Harness, in the shape of a rendered
   dyai config (aicman ADR-0001). Everything comes from the shared partial
-  ai/ai-data.yaml.tmpl, which Claude's settings.json and the MCP register
-  hook also read, so the three never drift.
+  ai/ai-data.yaml.tmpl, which Claude's settings.json also reads, so
+  the two never drift. run_onchange_after_05-install-aicman.sh applies it.
   aicman implements global.mcp today. The other sections keep dyai's shape;
   aicman warns once about each and ignores it until it implements them.
 */ -}}
