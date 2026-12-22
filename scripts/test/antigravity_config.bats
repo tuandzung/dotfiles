@@ -95,7 +95,7 @@ assert_decision() {
 
 @test "settings: live keys survive and managed keys win" {
   run jq -e '.colorScheme == "dark" and .historySize == 5000 and .futureKey.x == 1
-    and .trustedWorkspaces == ["/w/a"] and .agentMode == "accept-edits"
+    and .trustedWorkspaces == ["/w/a"] and .agentMode == "auto"
     and .enableTerminalSandbox and .toolPermission == "proceed-in-sandbox"
     and (.permissions.allow | index("command(ls)")) != null
     and (.permissions.deny | index("command(foo)")) != null' "${SETTINGS}"
@@ -120,7 +120,7 @@ assert_decision() {
 }
 
 @test "settings: a missing live file renders, a broken one fails" {
-  render_settings < /dev/null | jq -e '.agentMode == "accept-edits"'
+  render_settings < /dev/null | jq -e '.agentMode == "auto"'
   run render_settings <<< '{"colorScheme":'
   [ "${status}" -ne 0 ]
 }
@@ -152,6 +152,82 @@ assert_decision() {
   jq -e '.permissions.ask | index("command(git push)") != null' "${SETTINGS}"
   jq -e '.permissions.ask | index("command(regex:chezmoi -.*)") != null' "${SETTINGS}"
   jq -e --arg p "read_file(${HOME}/.ssh)" '.permissions.deny | index($p) != null' "${SETTINGS}"
+}
+
+@test "settings: auto mode needs Claude's sandbox to run commands unasked" {
+  # The same source tree, with a Claude settings template that says otherwise.
+  local tree="${TMP}/tree" case expected
+  mkdir -p "${tree}/home/private_dot_claude"
+  cp "${TREE}/.chezmoiroot" "${tree}/"
+  for case in '.sandbox.enabled = false|accept-edits' '.sandbox.autoAllowBashIfSandboxed = false|accept-edits' \
+    '.permissions.defaultMode = "default"|plan' '.|auto'; do
+    expected="${case##*|}"
+    jq "${case%|*}" "${CLAUDE}" > "${tree}/home/private_dot_claude/settings.json.tmpl"
+    run jq -r .agentMode <(TREE="${tree}" render_settings <<< "${LIVE}")
+    [ "${output}" = "${expected}" ]
+  done
+}
+
+@test "settings: the sandbox sees the tools on PATH, not the mise tokens" {
+  local dir
+  for dir in .local/bin .local/share/mise .local/share/nvim/mason .go/bin .cargo/bin .rustup .cache/.bun/bin; do
+    jq -e --arg r "read_file(${HOME}/${dir})" '.permissions.allow | index($r) != null' "${SETTINGS}"
+    # Readable must not turn into writable.
+    jq -e --arg r "write_file(${HOME}/${dir})" '.permissions.allow | index($r) == null' "${SETTINGS}"
+  done
+  run jq -r '.permissions.allow[] | select(test("config/mise|state/mise"))' "${SETTINGS}"
+  [ -z "${output}" ]
+}
+
+# Print the kinds of the command rules matching a command, as the CLI reads
+# them: a word prefix, or one anchored regex per word.
+matching_kinds() {
+  jq -r --arg c "$1" '($c | split(" ")) as $words | .permissions | to_entries[] | .key as $kind | .value[]
+    | select(startswith("command(")) | .[8:-1]
+    | (if startswith("regex:") then .[6:] else gsub("(?<x>[^A-Za-z0-9 ])"; "\\\(.x)") end | split(" ")) as $rule
+    | select(($rule | length) <= ($words | length)
+      and all(range($rule | length); . as $i | $words[$i] | test("^(?:" + $rule[$i] + ")$")))
+    | $kind' "${SETTINGS}" | sort -u | paste -sd,
+}
+
+@test "settings: auto mode still asks before what the rules say to ask about" {
+  local command
+  for command in 'git merge x' 'gh pr merge 1' 'gh release create v1' 'gh workflow disable x' 'glab mr merge 1' \
+    'glab ci delete 1' 'kubectl cordon n' 'terraform apply' 'terraform workspace delete x' 'ssh-keygen -R h'; do
+    [ "$(matching_kinds "${command}")" = ask ]
+    [ "$(matching_kinds "rtk ${command}")" = ask ]
+  done
+  [ "$(matching_kinds 'gh pr view 1')" = "" ]
+}
+
+@test "settings: a git rule holds behind -C and -c" {
+  local flag
+  for flag in '-C /x' '-c a.b=c'; do
+    [ "$(matching_kinds "git ${flag} push origin")" = ask ]
+    [ "$(matching_kinds "rtk git ${flag} branch -D x")" = ask ]
+    [ "$(matching_kinds "git ${flag} merge x")" = ask ]
+    [ "$(matching_kinds "git ${flag} sdiff")" = deny ]
+    [ "$(matching_kinds "rtk git ${flag} commit --no-gpg-sign -m x")" = deny ]
+    [ "$(matching_kinds "git ${flag} status")" = "" ]
+  done
+  # One twin for each git rule, none for another command.
+  run jq -r '.permissions | .ask, .deny
+    | (map(select(test("^command\\((regex:)?(rtk )?git ") and (contains("git -[Cc] .* ") | not))) | length) as $plain
+    | (map(select(contains(" -[Cc] .* "))) | length) == $plain and $plain > 0' "${SETTINGS}"
+  [ "${output}" = $'true\ntrue' ]
+}
+
+@test "settings: logins outside the shared list are closed to auto mode" {
+  local path
+  for path in .claude.json .codex/auth.json .config/gcloud .config/mise/conf.d/env.toml .mozilla .config/zen; do
+    jq -e --arg r "read_file(${HOME}/${path})" '.permissions.deny | index($r) != null' "${SETTINGS}"
+  done
+  # A read deny hides the whole path from the sandbox: none may hide a tool.
+  run jq -r '.permissions | [.allow[] | select(startswith("read_file(")) | .[10:-1]] as $tools
+    | .deny[] | select(startswith("read_file(")) | .[10:-1] as $d
+    | $tools[] | select(startswith($d + "/") or . == $d)' "${SETTINGS}"
+  [ "${status}" -eq 0 ]
+  [ -z "${output}" ]
 }
 
 @test "guard: a command dcg blocks is denied, a plain one is not" {
@@ -222,6 +298,32 @@ assert_decision() {
   ln -s "${TMP}/secrets/data" "${TMP}/innocent"
   run_hook guard "$(command_call 'cat innocent/k' | jq -c --arg d "${TMP}" '.toolCall.args.Cwd = $d')"
   assert_secret force_ask "${TMP}/secrets/data/k"
+}
+
+@test "guard: what Claude runs outside its sandbox leaves this one too" {
+  local command
+  # shellcheck disable=SC2016 # literal shell text
+  for command in 'git status' 'rtk git log' 'cd /x && git commit -am y' 'A=1 B=2 git status' $'ls\ngit status' \
+    'echo $(git log)' 'echo `git log`' 'ls | xargs git add' 'if git diff; then ls; fi' '/usr/bin/git status' git \
+    'chezmoi diff' 'docker ps' 'rtk docker ps' '(prek run)'; do
+    run_hook guard "$(command_call "${command}")"
+    assert_decision none
+    [ "$(jq -c .overwrite <<< "${output}")" = '{"BypassSandbox":true}' ]
+  done
+  for command in 'ls' 'echo git status' 'gitk' 'cat git' './my-git x' 'rg git src' 'legit status'; do
+    run_hook guard "$(command_call "${command}")"
+    assert_decision none
+    [ "$(jq -c '.overwrite // {}' <<< "${output}")" = '{}' ]
+  done
+  # The prompt about a secret path keeps the rewrite; a refusal is only that.
+  run_hook guard "$(command_call 'git show HEAD:.envrc')"
+  assert_secret force_ask ""
+  [ "$(jq -c .overwrite <<< "${output}")" = '{"BypassSandbox":true}' ]
+  if command -v dcg > /dev/null; then
+    run_hook guard "$(command_call 'git reset --hard HEAD~1')"
+    assert_decision deny
+    [ "$(jq -c .overwrite <<< "${output}")" = null ]
+  fi
 }
 
 @test "guard: input typed into a running command prompts" {
