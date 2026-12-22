@@ -8,6 +8,11 @@
 #   hook, letting the command run; it is turned into `deny` here. dcg also
 #   allows whatever it could not judge, so each way it gives up is a `deny`.
 #   A command that names a secret path (see below) prompts the user.
+#   One that starts with a command Claude runs outside its sandbox is sent
+#   out of Antigravity's too, where the permission rules and the user (in auto
+#   mode, a model) judge it. git has to be: secrets/ is tracked but hidden
+#   in the sandbox, so git there sees it deleted and `git commit -a` would
+#   commit that.
 # - `manage_task` types into a running command, past dcg, so input prompts.
 # - `read_file`, `write_file` and `edit_file` are refused on the paths of
 #   Claude's Read and Edit deny rules, whose globs Antigravity's own permission
@@ -42,6 +47,21 @@ readonly DENIED_PATHS=(
   {{ . | squote }}
 {{- end }}
 )
+{{- /* `git *` is the command git. */}}
+{{- $excluded := list }}
+{{- range $claude.sandbox.excludedCommands }}
+{{-   $excluded = append $excluded (. | trimSuffix " *" | regexQuoteMeta | replace " " "[[:blank:]]+") }}
+{{- end }}
+
+# Finds one of Claude's sandbox.excludedCommands at the start of a command in
+# a command line, its newlines turned into `;`. It may follow a `VAR=x`, a
+# shell keyword, a wrapper such as env, and a directory. A separator inside
+# quotes counts too: that costs the sandbox, never the permission check.
+readonly COMMAND_START='(^|[;&|(`{!])[[:space:]]*'
+readonly PREFIX_WORDS='if|then|elif|else|while|until|do|command|env|exec|nohup|time|xargs|rtk'
+readonly COMMAND_PREFIX="((${PREFIX_WORDS}|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)[[:blank:]]+)*"
+readonly EXCLUDED_COMMANDS='{{ join "|" $excluded }}'
+readonly UNSANDBOXED="${COMMAND_START}${COMMAND_PREFIX}(/[^[:space:]]*/)?(${EXCLUDED_COMMANDS})([[:space:];&|)\`]|\$)"
 {{- if lookPath "dcg" }}
 
 # The longest command dcg reads, in bytes, and the time it gets, in ms.
@@ -62,12 +82,13 @@ function _deny {
 #######################################
 # @description Print the decision that prompts the user, whatever was allowed before
 # @arg $1 string Reason shown to the user
+# @arg $2 string Arguments of the call to replace, a JSON object
 # @stdout Hook output
 #######################################
 function _ask {
-  local reason
-  dybatpho::expect_args reason -- "$@"
-  dybatpho::json_object decision force_ask reason "${reason}"
+  local reason overwrite
+  dybatpho::expect_args reason overwrite -- "$@"
+  dybatpho::json_object decision force_ask reason "${reason}" overwrite:json "${overwrite}"
 }
 {{- if lookPath "dcg" }}
 
@@ -204,6 +225,7 @@ function _command_paths {
 #######################################
 function _judge_command {
   local input command base refusal denied
+  local overwrite='{}'
   dybatpho::expect_args input -- "$@"
   # dcg allows a call whose command it cannot find.
   command="$(dybatpho::json_get "${input}" '.toolCall.args.CommandLine | strings')"
@@ -217,14 +239,18 @@ function _judge_command {
 {{- else }}
   # No dcg on this machine: the ask rules of settings.json stand alone.
 {{- end }}
+  # On a call already leaving the sandbox this changes nothing.
+  if [[ "${command//$'\n'/;}" =~ ${UNSANDBOXED} ]]; then
+    overwrite='{"BypassSandbox":true}'
+  fi
   base="$(dybatpho::json_get "${input}" '.cwd // ""')"
   base="$(_absolute "$(dybatpho::json_get "${input}" '.toolCall.args.Cwd // "."')" "${base}")"
   denied="$(_command_paths "${command}" "${base}" | _first_denied)"
   if [[ -n "${denied}" ]]; then
-    _ask "The command names ${denied}, which may hold credentials."
+    _ask "The command names ${denied}, which may hold credentials." "${overwrite}"
     return 0
   fi
-  printf '{}\n'
+  dybatpho::json_object overwrite:json "${overwrite}"
 }
 
 #######################################
@@ -259,7 +285,7 @@ function _judge_task {
   action="$(dybatpho::json_get "${input}" '.toolCall.args.Action // ""')"
   case "${action}" in
     list | kill | status) printf '{}\n' ;;
-    *) _ask "Input to a running command is not checked by dcg." ;;
+    *) _ask "Input to a running command is not checked by dcg." '{}' ;;
   esac
 }
 
