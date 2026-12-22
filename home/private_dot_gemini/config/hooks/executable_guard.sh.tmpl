@@ -24,9 +24,16 @@ dybatpho::register_common_handlers
 {{-   if regexMatch "^(Read|Edit)\\(" . }}
 {{-     $p := . | regexFind "\\(.*\\)$" | trimPrefix "(" | trimSuffix ")" }}
 {{-     $p = regexReplaceAll "^~/" $p (printf "%s/" $.chezmoi.homeDir) }}
-{{- /* In a bash pattern `*` crosses slashes, so one star does for `**`. */}}
-{{-     $p = $p | replace "/**/" "/*" | replace "**" "*" }}
-{{-     $patterns = append $patterns $p }}
+{{- /* In a bash pattern `*` crosses slashes, so one star does for two. Two
+       between slashes also match no directory at all: a second pattern. A
+       `dir/**` rule covers the directory itself too, unless its name is a
+       glob: `.docker*` would take the plain file .dockerignore with it. */}}
+{{-     range list ($p | replace "/**/" "/") ($p | replace "/**/" "/*/") }}
+{{-       $patterns = append $patterns (replace "**" "*" .) }}
+{{-       if and (hasSuffix "/**" .) (not (contains "*" (base (trimSuffix "/**" .)))) }}
+{{-         $patterns = append $patterns (. | trimSuffix "/**" | replace "**" "*") }}
+{{-       end }}
+{{-     end }}
 {{-   end }}
 {{- end -}}
 # The Read and Edit deny rules of the shared policy, as bash patterns.
@@ -147,9 +154,10 @@ function _first_denied {
     # Antigravity lets the call through when the hook times out, at 30 s.
     ((SECONDS < 15)) || dybatpho::die "too many paths to check in time"
     for pattern in "${DENIED_PATHS[@]}"; do
-      # The trailing slash lets a `dir/**` rule cover the directory itself.
+      # The trailing slash is for a directory whose name in the rule is a glob.
       # shellcheck disable=SC2053 # the right side is a pattern on purpose
-      if [[ "${candidate}" == ${pattern} || "${candidate}/" == ${pattern} ]]; then
+      if [[ "${candidate}" == ${pattern} ]] \
+        || { [[ "${candidate}/" == ${pattern} ]] && dybatpho::is dir "${candidate}"; }; then
         printf '%s\n' "${candidate}"
         return 0
       fi
@@ -172,13 +180,13 @@ function _command_paths {
   # shellcheck disable=SC2016 # the variable as the agent wrote it
   command="${command//'$HOME'/"${HOME}"}"
   # Quotes and backslashes go first: `.en"vrc"` is one word to the shell.
-  command="$(tr -d "\"'\\\\" <<< "${command}" | tr ';|&<>()`=:' ' ')"
+  command="$(tr -d "\"'\\\\" <<< "${command}" | tr ';|&<>()`=:@' ' ')"
   read -r -d '' -a words <<< "${command}" || true
   for word in ${words[@]+"${words[@]}"}; do
-    # Only a tilde needs more than the prefix; a subshell per word is slow.
+    # Not through _absolute: a subshell per word is slow.
     # shellcheck disable=SC2088 # a literal tilde the agent wrote
     if [[ "${word}" == "~/"* ]]; then
-      word="$(_absolute "${word}" "${base}")"
+      word="${HOME}/${word:2}"
     elif [[ "${word}" != /* ]]; then
       word="${base}/${word}"
     fi
