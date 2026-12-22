@@ -4,27 +4,81 @@ These rules apply whenever an AI agent runs a command, in any repository or
 anywhere else on this machine. Undoing a missing change costs minutes; undoing
 a destructive one can cost the whole machine.
 
+## Blocked by dcg
+
+`dcg` (Destructive Command Guard) checks shell commands in a hook before they
+run, using the packs enabled in `~/.config/dcg/config.toml`. These commands
+will be blocked anyway, don't even try to ask. An agent without the hook
+treats the list as forbidden all the same.
+
+- Files, unless the path is spelled out under `/tmp`: `rm -rf`,
+  `find -delete`, `shred`, `unlink`, `truncate -s 0`, `dd of=`.
+  A path in a variable is blocked, even `"$TMPDIR/x"`.
+- Files, anywhere: `tar --remove-files`, and `mv` or a `>` redirect whose
+  path is a variable or a dotfile in `$HOME`.
+- Discarding git work: `reset --hard`, `reset --merge`, `checkout -- <path>`,
+  `checkout <ref> -- <path>`, `restore <path>` (`restore --staged` is fine),
+  `clean -f`, `stash clear`, `worktree remove`, `submodule deinit`.
+- Rewriting git history: `commit --amend`, `cherry-pick`, `filter-branch`,
+  `filter-repo`, `reflog expire`, `gc --prune`, `gc --aggressive`, and any
+  `rebase` that is chained to another command, runs through `git -C`, or uses
+  `-i`, `-x` or a variable.
+- Git staging and pushing: `add .`, `add -A`, `add --all` (name the files
+  instead); `push` to `main` or `master`, with `--force`,
+  `--force-with-lease` or `--mirror`, or with a variable as an argument.
+- System: `systemctl stop`/`disable`/`mask`/`reboot`, `chmod -R` or
+  `chown -R` on system directories, `chown root`, `mkfs`, `fdisk`, `wipefs`,
+  `lvremove`.
+- Packages: `pip uninstall`, `npm publish`.
+- Containers: `docker system prune`, `docker volume`/`network prune`,
+  `docker volume rm`, `docker rm -f`, `docker rmi -f`,
+  `docker compose down -v` or `--rmi all`.
+- GitHub and GitLab: `gh repo delete`/`archive`, `gh run cancel`,
+  `gh api -X DELETE` on a repository,
+  `gh release`/`issue`/`gist`/`secret`/`variable delete`,
+  `glab repo`/`release`/`variable delete`.
+- Kubernetes: `kubectl delete` of a namespace, deployment or PVC,
+  `kubectl drain`, `kubectl scale --replicas=0`,
+  `kubectl apply --force`, `helm uninstall`/`rollback`,
+  `helm upgrade --force` or `--reset-values`.
+- Terraform: `destroy`, `apply -auto-approve`, `taint`,
+  `state rm`, `state mv`, `force-unlock`.
+- Cloud: `gcloud compute instances delete`, `gcloud projects delete`,
+  `gcloud secrets delete`, `gcloud storage rm`, `gsutil rm`/`rb`,
+  `bq rm -r -f`, `mc rm`/`rb`.
+- Databases: `DROP`, `TRUNCATE`, `DELETE` without `WHERE`, `psql -f`,
+  `dropdb`, Redis `FLUSHALL`/`FLUSHDB`, Mongo `dropDatabase()`,
+  `supabase db reset`/`push`.
+- Remote: `rsync --delete`, `ssh <host> rm -rf`, `scp` into a remote `/etc`.
+
+This covers the common cases, not every pattern. When a command is blocked,
+take a safer route, or finish the rest and give the user the exact command to
+run. Never reword, wrap or script a command to slip past dcg, and never lift
+a block with `dcg allow`, `dcg allow-once` or a config change. dcg also
+matches a command that is only quoted in a heredoc: write such text with the
+file-editing tool instead.
+
 ## Ask before running
 
-- Recursive deletion: `rm -rf`, `shred`, `find -delete`, or any delete whose
-  target is `$HOME`, `/`, a mount point, or a path built from a variable that
-  could be empty.
-- Discarding work in git: `reset --hard`, `restore`/`checkout --` over
-  uncommitted changes, `clean -fdx`, `branch -D`, `tag -d`, `stash drop`,
-  `stash clear`, and any rebase or history rewrite of already-pushed commits.
-- Changing shared state: any `git push` to any remote and any branch,
+- Any other delete whose target is `$HOME`, `/`, a mount point, or a path
+  built from a variable that could be empty.
+- Git: `branch -D`, `stash drop`, `tag -d`, and a plain `git rebase <target>`
+  run as a command of its own. Say so when the commits are already pushed.
+- Changing shared state: any other `git push` to any remote and any branch,
   including a new branch and including at the end of a finished task, as well
   as deleting a remote branch, merging, and creating remote tags or releases.
   Finish with local commits and let the user push.
 - Anything system-wide: `sudo`, installing or removing packages with
   `emerge`, `pacman`, `paru`, `apt` or `brew`, `systemctl`
-  enable/disable/start/stop, writing under `/etc`, and changing ownership or
+  enable/start/restart, writing under `/etc`, and changing ownership or
   permissions outside the repository.
 - `chezmoi apply`, `chezmoi destroy`, and `chezmoi forget` — they write over
   the real `$HOME`. Show `chezmoi diff --exclude encrypted,templates` and
   wait for a yes.
-- Container commands that prune, remove volumes, or rebuild an image the user
-  depends on.
+- Containers: `docker image prune`, `docker container prune`,
+  `docker compose rm -f`, and rebuilding an image the user depends on.
+- `gh workflow disable`, `glab ci delete`, `kubectl cordon`,
+  `terraform workspace delete`, `ssh-keygen -R`.
 
 ## Safe without asking
 
