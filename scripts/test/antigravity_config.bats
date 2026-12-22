@@ -93,6 +93,12 @@ assert_decision() {
   [ "$(jq -r '.decision // "none"' <<< "${output}")" = "$1" ]
 }
 
+# The guard passed the call, and printed this for its sandbox argument.
+assert_overwrite() {
+  assert_decision none
+  [ "$(jq -c '.overwrite' <<< "${output}")" = "$1" ]
+}
+
 @test "settings: live keys survive and managed keys win" {
   run jq -e '.colorScheme == "dark" and .historySize == 5000 and .futureKey.x == 1
     and .trustedWorkspaces == ["/w/a"] and .agentMode == "auto"
@@ -193,11 +199,15 @@ matching_kinds() {
 @test "settings: auto mode still asks before what the rules say to ask about" {
   local command
   for command in 'git merge x' 'gh pr merge 1' 'gh release create v1' 'gh workflow disable x' 'glab mr merge 1' \
-    'glab ci delete 1' 'kubectl cordon n' 'terraform apply' 'terraform workspace delete x' 'ssh-keygen -R h'; do
+    'glab ci delete 1' 'kubectl cordon n' 'terraform apply' 'terraform workspace delete x' 'ssh-keygen -R h' \
+    'chezmoi diff' 'chezmoi execute-template x' 'chezmoi dump' 'chezmoi archive' 'chezmoi data' \
+    'chezmoi update' 'chezmoi init'; do
     [ "$(matching_kinds "${command}")" = ask ]
     [ "$(matching_kinds "rtk ${command}")" = ask ]
   done
+  [ "$(matching_kinds 'rtk bypass ls')" = ask ]
   [ "$(matching_kinds 'gh pr view 1')" = "" ]
+  [ "$(matching_kinds 'chezmoi managed')" = "" ]
 }
 
 @test "settings: a git rule holds behind -C and -c" {
@@ -219,7 +229,8 @@ matching_kinds() {
 
 @test "settings: logins outside the shared list are closed to auto mode" {
   local path
-  for path in .claude.json .codex/auth.json .config/gcloud .config/mise/conf.d/env.toml .mozilla .config/zen; do
+  for path in .claude.json .codex/auth.json .config/gcloud .config/mise/conf.d/env.toml .mozilla .config/zen \
+    .config/rbw{,-enterprise_tcv,-enterprise_TCV,-work} .cache/rbw-enterprise_tcv .local/share/rbw-enterprise_tcv; do
     jq -e --arg r "read_file(${HOME}/${path})" '.permissions.deny | index($r) != null' "${SETTINGS}"
   done
   # A read deny hides the whole path from the sandbox: none may hide a tool.
@@ -302,18 +313,11 @@ matching_kinds() {
 
 @test "guard: what Claude runs outside its sandbox leaves this one too" {
   local command
-  # shellcheck disable=SC2016 # literal shell text
-  for command in 'git status' 'rtk git log' 'cd /x && git commit -am y' 'A=1 B=2 git status' $'ls\ngit status' \
-    'echo $(git log)' 'echo `git log`' 'ls | xargs git add' 'if git diff; then ls; fi' '/usr/bin/git status' git \
-    'chezmoi diff' 'docker ps' 'rtk docker ps' '(prek run)'; do
+  for command in 'git status' git 'rtk git log' 'rtk docker ps' 'chezmoi managed' 'cd x && git commit -m "a; b"' \
+    "git commit -m 'it; is' -m \"say \\\"hi; x\\\" (#1)\"" 'git log --oneline | head' $'cd /x\ngit status\n' \
+    'git fetch >/dev/null 2>&1 & git status 2>&1|tail -3' $'git log \\\n  --oneline'; do
     run_hook guard "$(command_call "${command}")"
-    assert_decision none
-    [ "$(jq -c .overwrite <<< "${output}")" = '{"BypassSandbox":true}' ]
-  done
-  for command in 'ls' 'echo git status' 'gitk' 'cat git' './my-git x' 'rg git src' 'legit status'; do
-    run_hook guard "$(command_call "${command}")"
-    assert_decision none
-    [ "$(jq -c '.overwrite // {}' <<< "${output}")" = '{}' ]
+    assert_overwrite '{"BypassSandbox":true}'
   done
   # The prompt about a secret path keeps the rewrite; a refusal is only that.
   run_hook guard "$(command_call 'git show HEAD:.envrc')"
@@ -324,6 +328,30 @@ matching_kinds() {
     assert_decision deny
     [ "$(jq -c .overwrite <<< "${output}")" = null ]
   fi
+}
+
+@test "guard: no other code leaves the sandbox along with git" {
+  local command
+  # shellcheck disable=SC2016 # literal shell text
+  for command in ls 'git pull && npm test' 'git status; ./build.sh' 'echo "(git is nice)"; ./build.sh' \
+    $'cat << X\ngit status\nX' $'git log << X\nx\nX' 'git status & ./x' $'git status\n./x' 'git log | sh' \
+    'git log $(./x)' 'git log "$(./x)"' 'git log `./x`' 'git diff <(./x)' '(git status)' '{ git status; }' \
+    'git log > out' 'git log > /dev/null.txt' 'git log < in' 'env git status' 'GIT_PAGER=./x git log' \
+    'if git diff; then git add x; fi' 'ls | xargs git add' '/tmp/git status' 'gitk' 'echo git' 'cd x' \
+    $'git status # "\n./x\n# "' "git log \$'\\'' ; ./x ; git log ''" 'git log "'; do
+    run_hook guard "$(command_call "${command}")"
+    assert_overwrite null
+  done
+}
+
+@test "guard: a long line of separators is judged in time" {
+  local pad
+  pad="$(printf ';/%.0s' {1..32700})"
+  SECONDS=0
+  run_hook guard "$(command_call "${pad}")"
+  assert_decision none
+  # Well under the 30 s where Antigravity lets the call through.
+  ((SECONDS < 12))
 }
 
 @test "guard: input typed into a running command prompts" {
