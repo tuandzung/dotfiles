@@ -92,16 +92,20 @@
   and files outside the workspace are read without a prompt.
 
   First, what the destructive-commands rules say to ask about and the shared
-  ask list does not name, and the chezmoi commands that print decrypted
-  secrets or write the home: the guard takes them out of the sandbox.
+  ask list does not name. Then what the guard takes out of the sandbox and a
+  model should not wave through: chezmoi prints decrypted secrets and writes
+  the home under more names than a list can keep up with, and these git
+  commands run a program named in their arguments.
+  Known limit: `prek run` runs the hooks of the workspace's own
+  .pre-commit-config.yaml outside the sandbox, as in Claude's setup.
 */ -}}
 {{- range list "git merge" "gh pr merge" "gh release create" "gh workflow disable"
       "glab mr merge" "glab ci delete" "kubectl cordon" "terraform apply"
       "terraform workspace delete" "ssh-keygen -R"
-      "chezmoi diff" "chezmoi execute-template" "chezmoi dump" "chezmoi archive"
-      "chezmoi data" "chezmoi update" "chezmoi init" }}
+      "chezmoi" "git bisect run" "git submodule foreach" }}
 {{-   $_ := set $rules "ask" (concat $rules.ask (list (printf "command(%s)" .) (printf "command(rtk %s)" .))) }}
 {{- end -}}
+{{- $_ := set $rules "ask" (concat $rules.ask (list "command(regex:git -c.*)" "command(regex:rtk git -c.*)")) -}}
 {{- /* The current name of `rtk proxy`: it runs any command past every rule. */ -}}
 {{- $_ := set $rules "ask" (append $rules.ask "command(rtk bypass)") -}}
 {{- /*
@@ -121,30 +125,10 @@
 {{- end -}}
 {{- /*
   Last, the logins and sessions the shared deny list leaves to the prompt that
-  auto mode drops. Agents and CLIs first, then rendered secrets, then
-  browsers and mail.
-  ~/Working/Enterprise/TCV/.mise.toml is not here: mise reads it for every
-  shim run below that directory.
+  auto mode drops. The guard refuses the same ones.
 */ -}}
-{{- range list
-      ".claude.json" ".codex/auth.json" ".gemini/oauth_creds.json" ".gemini/config/mcp_config.json"
-      ".local/share/opencode/auth.json" ".config/github-copilot"
-      ".config/gcloud" ".azure" ".config/glab-cli" ".terraform.d/credentials.tfrc.json"
-      ".mc" ".config/steamguard-cli"
-      ".config/spotify-player" ".cache/spotify-player" ".cache/ncspot"
-      ".config/mise/conf.d/env.toml" ".config/fish/secret.fish" ".config/mcphub/servers.json"
-      "Working/Enterprise/TCV/.mc" "Working/Enterprise/TCV/.jira"
-      ".mozilla" ".zen" ".thunderbird" ".config/mozilla" ".config/firefox" ".config/zen"
-      ".config/thunderbird" ".config/google-chrome" ".config/chromium"
-      ".config/BraveSoftware" ".config/vesktop" }}
+{{- range (includeTemplate "antigravity/login-stores.yaml" . | fromYaml).stores }}
 {{-   $_ := set $rules "deny" (append $rules.deny (printf "read_file(%s/%s)" $home .)) }}
-{{- end -}}
-
-{{- /* rbw keeps each RBW_PROFILE in directories of its own. */ -}}
-{{- range $dir := list ".config" ".cache" ".local/share" }}
-{{-   range list "rbw" "rbw-enterprise_tcv" "rbw-enterprise_TCV" "rbw-work" }}
-{{-     $_ := set $rules "deny" (append $rules.deny (printf "read_file(%s/%s/%s)" $home $dir .)) }}
-{{-   end }}
 {{- end -}}
 
 {{- /*

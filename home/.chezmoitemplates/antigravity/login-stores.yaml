@@ -1,0 +1,53 @@
+# Logins and sessions Antigravity must not read, relative to the home: a file,
+# or a directory with all below it, no glob. They add to the Read deny rules of
+# ai/ai-data.yaml.tmpl, for antigravity-cli/modify_private_settings.json and
+# the guard hook. Working/Enterprise/TCV/.mise.toml is not here: mise reads it
+# for every shim run below that directory.
+stores:
+  # Agents and CLIs.
+  - .claude.json
+  - .codex/auth.json
+  - .gemini/oauth_creds.json
+  - .gemini/config/mcp_config.json
+  - .local/share/opencode/auth.json
+  - .config/github-copilot
+  - .config/gcloud
+  - .azure
+  - .config/glab-cli
+  - .terraform.d/credentials.tfrc.json
+  - .mc
+  - .config/steamguard-cli
+  - .config/spotify-player
+  - .cache/spotify-player
+  - .cache/ncspot
+  # rbw keeps each RBW_PROFILE in directories of its own.
+  - .config/rbw
+  - .config/rbw-enterprise_tcv
+  - .config/rbw-enterprise_TCV
+  - .config/rbw-work
+  - .cache/rbw
+  - .cache/rbw-enterprise_tcv
+  - .cache/rbw-enterprise_TCV
+  - .cache/rbw-work
+  - .local/share/rbw
+  - .local/share/rbw-enterprise_tcv
+  - .local/share/rbw-enterprise_TCV
+  - .local/share/rbw-work
+  # Files chezmoi renders secrets into.
+  - .config/mise/conf.d/env.toml
+  - .config/fish/secret.fish
+  - .config/mcphub/servers.json
+  - Working/Enterprise/TCV/.mc
+  - Working/Enterprise/TCV/.jira
+  # Browsers, mail and chat.
+  - .mozilla
+  - .zen
+  - .thunderbird
+  - .config/mozilla
+  - .config/firefox
+  - .config/zen
+  - .config/thunderbird
+  - .config/google-chrome
+  - .config/chromium
+  - .config/BraveSoftware
+  - .config/vesktop
