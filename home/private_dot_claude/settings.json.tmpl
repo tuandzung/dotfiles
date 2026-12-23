@@ -258,9 +258,9 @@
   In user settings a leading double star means "below the working directory",
   so each such rule gets a twin starting with `//` for the whole disk. It is an
   addition, never a replacement: the sandbox ignores the twin (hence no
-  expansion either), and only the first form covers sandboxed commands. Known
-  limit: a sandboxed program can still read such a file outside the working
-  directory.
+  expansion either), and only the first form stops a sandboxed command from
+  reading. Known limits: a sandboxed program can still read such a file
+  outside the working directory, and neither Edit form stops its writes.
 */ -}}
 {{- $deny := list -}}
 {{- range $d.policy.permissions.deny }}
