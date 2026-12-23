@@ -150,7 +150,7 @@
 
 {{- $managed := dict
       "notifications" true
-      "statusLine" (dict "type" "command" "command" "bash ~/.claude/statusline.sh") -}}
+      "statusLine" (dict "type" "command" "command" $claude.statusLine.command) -}}
 {{- if eq $claude.permissions.defaultMode "acceptEdits" }}{{ $_ := set $managed "agentMode" "accept-edits" }}{{ end -}}
 {{- if $claude.sandbox.enabled }}
 {{-   $_ := set $managed "enableTerminalSandbox" true }}

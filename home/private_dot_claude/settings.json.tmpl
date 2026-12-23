@@ -227,7 +227,7 @@
   },
   "statusLine": {
     "type": "command",
-    "command": "bash -c 'I=$(cat);D=$HOME/.onwatch/data;mkdir -p \"$D\" 2>/dev/null;T=\"$D/.sl-$$\";printf \"%s\" \"$I\">\"$T\"&&mv -f \"$T\" \"$D/anthropic-statusline.json\" 2>/dev/null||rm -f \"$T\" 2>/dev/null;printf \"%s\" \"$I\"' | bash ~/.claude/statusline.sh"
+    "command": "bash ~/.claude/statusline.sh"
   },
   "modelSettings": {
     "claude-opus-5-6": {
@@ -336,8 +336,7 @@
 {{- end -}}
 {{- /*
   This profile runs Opus itself, so it takes neither the shared model nor the
-  advisor; the TCV profile takes both. The status line above first saves its
-  input for onWatch, then runs statusline.sh.
+  advisor; the TCV profile takes both.
 */ -}}
 {{- $derived := dict
       "permissions" $perms
