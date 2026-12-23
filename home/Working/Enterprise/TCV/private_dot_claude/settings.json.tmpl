@@ -254,9 +254,19 @@
   expansion, and the sandbox denies the directories that hold .age files.
   shortcut: a .age file outside these directories is readable from Bash;
   add its directory here when one appears.
+
+  In user settings a leading double star means "below the working directory",
+  so each such rule gets a twin starting with `//` for the whole disk. It is an
+  addition, never a replacement: the sandbox ignores the twin (hence no
+  expansion either), and only the first form covers sandboxed commands. Known
+  limit: a sandboxed program can still read such a file outside the working
+  directory.
 */ -}}
 {{- $deny := list -}}
-{{- range $d.policy.permissions.deny }}{{ $deny = append $deny (eq . "Read(**/*.age)" | ternary "Read(*.age)" .) }}{{ end -}}
+{{- range $d.policy.permissions.deny }}
+{{-   $deny = append $deny (eq . "Read(**/*.age)" | ternary "Read(*.age)" .) }}
+{{-   if regexMatch "^(Read|Edit)\\(\\*\\*/" . }}{{ $deny = append $deny (. | replace "(**/" "(//**/") }}{{ end }}
+{{- end -}}
 {{- $perms := deepCopy $d.policy.permissions -}}
 {{- $_ := set $perms "deny" $deny -}}
 {{- /*

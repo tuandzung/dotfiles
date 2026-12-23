@@ -31,6 +31,8 @@ dybatpho::register_common_handlers
 {{-   if regexMatch "^(Read|Edit)\\(" . }}
 {{-     $p := . | regexFind "\\(.*\\)$" | trimPrefix "(" | trimSuffix ")" }}
 {{-     $p = regexReplaceAll "^~/" $p (printf "%s/" $.chezmoi.homeDir) }}
+{{- /* Claude writes an absolute path with two slashes. */}}
+{{-     $p = regexReplaceAll "^//" $p "/" }}
 {{- /* In a bash pattern `*` crosses slashes, so one star does for two. Two
        between slashes also match no directory at all: a second pattern. A
        `dir/**` rule covers the directory itself too, unless its name is a
