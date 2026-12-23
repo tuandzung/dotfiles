@@ -511,6 +511,11 @@ EOF
   [ "${output}" = "{}" ]
 }
 
+# Claude's own command also saves the payload for onWatch, as Claude usage.
+@test "statusline: Antigravity runs the script alone" {
+  [ "$(jq -r .statusLine.command "${SETTINGS}")" = "bash ~/.claude/statusline.sh" ]
+}
+
 @test "statusline: Claude's script accepts the Antigravity payload" {
   render "${TREE}/home/private_dot_claude/statusline.sh.tmpl" > "${TMP}/statusline.sh"
   run bash "${TMP}/statusline.sh" <<< '{"cwd":"/home/u/proj",
