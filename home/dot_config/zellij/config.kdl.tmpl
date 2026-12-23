@@ -347,7 +347,8 @@ plugins {
         datetime_timezone "Asia/Ho_Chi_Minh"
     }
 
-    zj_herdr location="https://github.com/dynamotn/zj-herdr/releases/latest/download/zj_herdr.wasm" {
+    // Pinned to the fork for dsh and Antigravity detection; go back to dynamotn/zj-herdr's latest once upstream has both
+    zj_herdr location="https://github.com/tuandzung/zj-herdr/releases/download/v0.3.6-dsh.1/zj_herdr.wasm" {
         start_daemon "true"
     }
 }
