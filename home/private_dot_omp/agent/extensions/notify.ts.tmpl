@@ -1,0 +1,20 @@
+{{- /*
+  oh-my-pi desktop notification extension on agent_end, rendered from the
+  shared ai/notify-hook.sh.tmpl partial.
+*/ -}}
+{{- $cmd := includeTemplate "ai/notify-hook.sh.tmpl" (dict "title" "oh-my-pi" "body" "Task finished!" "icon" "dialog-information" "sound" "complete") | trim -}}
+const NOTIFY_CMD = {{ $cmd | toJson }};
+
+export default function notifyExtension(pi: any) {
+  pi.on("agent_end", () => {
+    try {
+      Bun.spawn(["sh", "-c", NOTIFY_CMD], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+    } catch {
+      // Notifications are best-effort and must never disrupt a session.
+    }
+  });
+}

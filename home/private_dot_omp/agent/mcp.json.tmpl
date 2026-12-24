@@ -1,0 +1,16 @@
+{{- /*
+  oh-my-pi MCP servers, rendered from the shared mcp: map in
+  ai/ai-data.yaml.tmpl so adding a server there propagates to omp too.
+*/ -}}
+{{- $d := fromYaml (includeTemplate "ai/ai-data.yaml.tmpl" .) -}}
+{{- $servers := dict -}}
+{{- range $name, $s := $d.mcp -}}
+{{-   $_ := set $servers $name (dict
+        "type" "stdio"
+        "command" $s.command
+        "args" ($s.args | default list)
+        "env" ($s.env | default dict)) -}}
+{{- end -}}
+{{- dict
+      "$schema" "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/src/config/mcp-schema.json"
+      "mcpServers" $servers | toPrettyJson }}

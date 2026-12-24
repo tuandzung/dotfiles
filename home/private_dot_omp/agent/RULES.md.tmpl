@@ -1,0 +1,8 @@
+{{- /*
+  oh-my-pi machine-wide instructions.
+
+  Placed in RULES.md rather than AGENTS.md because omp treats RULES.md as a
+  sticky always-apply rule that also reaches task subagents, whereas subagents
+  drop context files named AGENTS.md.
+*/ -}}
+{{- template "ai/all.md.tmpl" . -}}

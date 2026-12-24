@@ -1,0 +1,333 @@
+{{- /*
+  oh-my-pi PreToolUse (tool_call) guard extension, translated from Claude's
+  settings.json.tmpl and antigravity/login-stores.yaml so the denied secret
+  paths and dcg command guard stay in sync across agents.
+
+  - File tools (read, write, edit, ast_edit, grep, glob, ast_grep, find, lsp):
+    hard-blocked when any target path (raw, selector-stripped, or ancestor-
+    resolved like `realpath -m`) matches DENIED_PATHS.
+  - Bash tool:
+    1. Rejects commands over 65536 bytes (dcg's scan limit).
+    2. Hard-blocks when input.cwd matches DENIED_PATHS.
+    3. Judges the command with dcg (fail-closed on timeout, non-zero exit,
+       malformed output, or non-allow decision).
+    4. Checks command tokens (after $HOME expansion and quote/escape stripping)
+       for references to DENIED_PATHS; prompts via ctx.ui.confirm when
+       interactive, or hard-blocks when !ctx.hasUI.
+*/ -}}
+{{- $claude := includeTemplate "private_dot_claude/settings.json.tmpl" . | fromJson -}}
+{{- $patterns := list -}}
+{{- range $claude.permissions.deny -}}
+{{-   if regexMatch "^(Read|Edit)\\(" . -}}
+{{-     $p := . | regexFind "\\(.*\\)$" | trimPrefix "(" | trimSuffix ")" -}}
+{{-     $p = regexReplaceAll "^~/" $p (printf "%s/" $.chezmoi.homeDir) -}}
+{{-     $p = regexReplaceAll "^//" $p "/" -}}
+{{-     range list ($p | replace "/**/" "/") ($p | replace "/**/" "/*/") -}}
+{{-       $patterns = append $patterns (replace "**" "*" .) -}}
+{{-       if and (hasSuffix "/**" .) (not (contains "*" (base (trimSuffix "/**" .)))) -}}
+{{-         $patterns = append $patterns (. | trimSuffix "/**" | replace "**" "*") -}}
+{{-       end -}}
+{{-     end -}}
+{{-   end -}}
+{{- end -}}
+{{- range (includeTemplate "antigravity/login-stores.yaml" . | fromYaml).stores -}}
+{{-   $store := printf "%s/%s" $.chezmoi.homeDir . -}}
+{{-   $patterns = concat $patterns (list $store (printf "%s/*" $store)) -}}
+{{- end -}}
+import { realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, resolve } from "node:path";
+
+const HOME = {{ .chezmoi.homeDir | toJson }};
+const HAS_DCG = {{ if lookPath "dcg" }}true{{ else }}false{{ end }};
+const DCG_MAX_BYTES = 65536;
+const DCG_BUDGET_MS = 4000;
+const DCG_TIMEOUT_PATTERNS = /fail-open|allowing command|timed out|timeout|budget/i;
+const OMP_SELECTOR_RE = /:(?:\d+(?:-\d+)?|-\d+|conflicts)$/;
+
+const DENIED_PATTERNS: readonly string[] = {{ $patterns | uniq | toJson }};
+
+function globToRegExp(pattern: string): RegExp {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  const regexStr = escaped.replace(/\*/g, ".*").replace(/\?/g, ".");
+  return new RegExp(`^${regexStr}$`);
+}
+
+const DENIED_REGEXES: readonly RegExp[] = DENIED_PATTERNS.map(globToRegExp);
+
+const FILE_TOOLS = new Set([
+  "read",
+  "write",
+  "edit",
+  "ast_edit",
+  "grep",
+  "glob",
+  "ast_grep",
+  "find",
+  "lsp",
+]);
+
+function stripSelectors(p: string): string {
+  const noQuery = p.split(/[?#]/, 1)[0];
+  return noQuery.replace(OMP_SELECTOR_RE, "");
+}
+
+function expandHome(p: string): string {
+  const home = HOME || homedir();
+  if (p === "~") return home;
+  if (p.startsWith("~/")) return `${home}/${p.slice(2)}`;
+  return p;
+}
+
+function expandPathVariants(raw: string, baseDir: string): string[] {
+  let p = raw.trim();
+  if (p.toLowerCase().startsWith("file:")) {
+    p = p.slice(5);
+    if (p.startsWith("//")) {
+      p = p.slice(2);
+      const slash = p.indexOf("/");
+      p = slash >= 0 ? p.slice(slash) : "/";
+    }
+    p = p.split(/[?#]/, 1)[0];
+    try {
+      p = decodeURIComponent(p);
+    } catch {
+      // Malformed percent-encoding; keep raw string so it is still checked.
+    }
+  }
+  const stripped = stripSelectors(p);
+  const results = new Set<string>();
+  for (const variant of [p, stripped]) {
+    if (!variant) continue;
+    results.add(resolve(baseDir, expandHome(variant)));
+  }
+  return [...results];
+}
+
+// Emulates `realpath -m`: resolves symlinks in the deepest existing ancestor
+// so writing a new file through a symlink into a secret dir is caught.
+function realpathMissing(target: string): string {
+  const missing: string[] = [];
+  let cur = target;
+  while (true) {
+    try {
+      const real = realpathSync(cur);
+      return missing.length ? resolve(real, ...missing.reverse()) : real;
+    } catch {
+      const parent = dirname(cur);
+      if (parent === cur) return target;
+      missing.push(basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+function addCandidate(candidates: Set<string>, p: string): void {
+  candidates.add(p);
+  candidates.add(basename(p));
+  try {
+    if (statSync(p).isDirectory()) {
+      candidates.add(p.endsWith("/") ? p : `${p}/`);
+    }
+  } catch {
+    // Non-existent path; lexical and ancestor-resolved forms still checked.
+  }
+}
+
+function isDeniedPath(raw: string, baseDir: string): boolean {
+  if (!raw || !raw.trim()) return false;
+  const candidates = new Set<string>();
+  for (const resolved of expandPathVariants(raw, baseDir)) {
+    addCandidate(candidates, resolved);
+    const real = realpathMissing(resolved);
+    if (real !== resolved) {
+      addCandidate(candidates, real);
+    }
+  }
+  for (const candidate of candidates) {
+    for (const re of DENIED_REGEXES) {
+      if (re.test(candidate)) return true;
+    }
+  }
+  return false;
+}
+
+function extractFileTargets(input: Record<string, unknown> | undefined): string[] {
+  if (!input || typeof input !== "object") return [];
+  const targets: string[] = [];
+  for (const key of ["path", "file", "file_path", "directory", "cwd"]) {
+    const val = input[key];
+    if (typeof val === "string" && val.trim()) {
+      targets.push(val);
+    }
+  }
+  if (Array.isArray(input.paths)) {
+    for (const item of input.paths) {
+      if (typeof item === "string" && item.trim()) {
+        targets.push(item);
+      }
+    }
+  }
+  return targets;
+}
+
+function tokenizeCommand(command: string): string[] {
+  const home = HOME || homedir();
+  const expanded = command.replace(/(?:\$\{HOME\}|\$HOME)(?![A-Za-z0-9_])/g, home);
+  const tokens = new Set<string>();
+  for (const rawWord of expanded.split(/[\s;|&<>()`]+/)) {
+    if (!rawWord) continue;
+    // Strip inline quotes and backslash escapes (e.g. `.en"v"`, `\.env`, `--config="~/.netrc"`).
+    const clean = rawWord.replace(/\\(.)/g, "$1").replace(/["']/g, "");
+    if (!clean) continue;
+    tokens.add(clean);
+    const eq = clean.indexOf("=");
+    if (eq > 0 && eq < clean.length - 1) {
+      tokens.add(clean.slice(eq + 1));
+    }
+    if (clean.startsWith("@") && clean.length > 1) {
+      tokens.add(clean.slice(1));
+    }
+    if (!clean.toLowerCase().startsWith("file:") && clean.includes(":")) {
+      for (const part of clean.split(":")) {
+        if (part) tokens.add(part);
+      }
+    }
+  }
+  return [...tokens];
+}
+
+function judgeWithDcg(command: string): { block: true; reason: string } | undefined {
+  if (!HAS_DCG) return undefined;
+  if (Buffer.byteLength(command, "utf8") > DCG_MAX_BYTES) {
+    return {
+      block: true,
+      reason: "The command is too long for dcg to check. Put it in a script file, or split it.",
+    };
+  }
+
+  const dcgBin = Bun.which("dcg");
+  if (!dcgBin) {
+    return {
+      block: true,
+      reason: "dcg is configured as the command guard but is not on PATH.",
+    };
+  }
+
+  const payload = JSON.stringify({
+    tool_name: "Bash",
+    tool_input: { command },
+  });
+  const started = Date.now();
+  const proc = Bun.spawnSync([dcgBin], {
+    stdin: new TextEncoder().encode(payload),
+    stdout: "pipe",
+    stderr: "pipe",
+    env: {
+      ...process.env,
+      DCG_FAIL_CLOSED: "1",
+      DCG_HOOK_TIMEOUT_MS: String(DCG_BUDGET_MS),
+    },
+    timeout: DCG_BUDGET_MS + 500,
+  });
+  const elapsed = Date.now() - started;
+  const stdout = new TextDecoder().decode(proc.stdout).trim();
+  const stderr = new TextDecoder().decode(proc.stderr).trim();
+
+  if (proc.exitCode !== 0 && !stdout) {
+    return {
+      block: true,
+      reason: stderr || `dcg failed with exit code ${proc.exitCode}`,
+    };
+  }
+
+  if (stdout) {
+    try {
+      const parsed = JSON.parse(stdout) as {
+        decision?: string;
+        reason?: string;
+        hookSpecificOutput?: {
+          permissionDecision?: string;
+          permissionDecisionReason?: string;
+        };
+      };
+      const decision = parsed.hookSpecificOutput?.permissionDecision ?? parsed.decision;
+      const reason = parsed.hookSpecificOutput?.permissionDecisionReason ?? parsed.reason;
+      if (decision === "allow") return undefined;
+      return {
+        block: true,
+        reason: reason || "Refused by dcg",
+      };
+    } catch {
+      return {
+        block: true,
+        reason: "dcg returned unparseable output; failing closed.",
+      };
+    }
+  }
+
+  if (elapsed >= DCG_BUDGET_MS - 500 || DCG_TIMEOUT_PATTERNS.test(stderr)) {
+    return {
+      block: true,
+      reason: "dcg gave up before it had checked the command. Try once more, then tell the user.",
+    };
+  }
+
+  return undefined;
+}
+
+export default function guardExtension(pi: any) {
+  pi.on("tool_call", async (event: any, ctx: any) => {
+    const toolName = String(event?.toolName ?? "");
+    const input = (event?.input ?? {}) as Record<string, unknown>;
+    const baseDir = typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : process.cwd();
+
+    if (FILE_TOOLS.has(toolName)) {
+      for (const target of extractFileTargets(input)) {
+        if (isDeniedPath(target, baseDir)) {
+          return {
+            block: true,
+            reason: `${target} may hold credentials and is blocked by the guard extension.`,
+          };
+        }
+      }
+      return;
+    }
+
+    if (toolName === "bash") {
+      if (typeof input.cwd === "string" && isDeniedPath(input.cwd, baseDir)) {
+        return {
+          block: true,
+          reason: `${input.cwd} may hold credentials and is blocked as a bash working directory.`,
+        };
+      }
+
+      const command = typeof input.command === "string" ? input.command : "";
+      const dcgDecision = judgeWithDcg(command);
+      if (dcgDecision) return dcgDecision;
+
+      const cmdBase = typeof input.cwd === "string" && input.cwd ? input.cwd : baseDir;
+      for (const token of tokenizeCommand(command)) {
+        if (isDeniedPath(token, cmdBase)) {
+          if (!ctx?.hasUI) {
+            return {
+              block: true,
+              reason: `${token} may hold credentials and cannot be confirmed without a UI.`,
+            };
+          }
+          const ok = await ctx.ui.confirm(
+            "Secret path referenced",
+            `Command references ${token}, which may hold credentials. Allow?\n\n${command}`,
+          );
+          if (!ok) {
+            return {
+              block: true,
+              reason: `Denied by user: ${token} may hold credentials.`,
+            };
+          }
+          break;
+        }
+      }
+    }
+  });
+}

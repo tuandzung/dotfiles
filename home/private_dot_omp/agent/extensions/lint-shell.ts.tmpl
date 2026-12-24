@@ -1,0 +1,43 @@
+{{- /*
+  oh-my-pi PostToolUse (tool_result) extension running dyshellint via Claude's
+  shared lint-shell.sh hook after write/edit calls on shell scripts.
+*/ -}}
+import { resolve } from "node:path";
+
+const LINT_SCRIPT = {{ joinPath .chezmoi.homeDir ".claude/hooks/lint-shell.sh" | toJson }};
+
+export default function lintShellExtension(pi: any) {
+  pi.on("tool_result", async (event: any, ctx: any) => {
+    if (event?.isError) return;
+    const toolName = String(event?.toolName ?? "");
+    if (toolName !== "write" && toolName !== "edit") return;
+
+    const input = (event?.input ?? {}) as Record<string, unknown>;
+    const rawPath =
+      typeof input.path === "string"
+        ? input.path
+        : typeof input.file_path === "string"
+          ? input.file_path
+          : "";
+    if (!rawPath || rawPath.endsWith(".tmpl")) return;
+
+    const baseDir = typeof ctx?.cwd === "string" && ctx.cwd ? ctx.cwd : process.cwd();
+    const filePath = resolve(baseDir, rawPath);
+
+    const payload = JSON.stringify({ tool_input: { file_path: filePath } });
+    const proc = Bun.spawnSync(["bash", LINT_SCRIPT], {
+      cwd: baseDir,
+      stdin: new TextEncoder().encode(payload),
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 60_000,
+    });
+
+    if (proc.exitCode === 2) {
+      const stderr = new TextDecoder().decode(proc.stderr).trim();
+      if (stderr) {
+        return { additionalContext: stderr };
+      }
+    }
+  });
+}

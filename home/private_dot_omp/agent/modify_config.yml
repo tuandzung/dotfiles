@@ -1,0 +1,134 @@
+{{- /* chezmoi:modify-template */ -}}
+{{- /*
+  oh-my-pi settings (~/.omp/agent/config.yml), translated from the rendered
+  Claude settings and ai/ai-data.yaml.tmpl so they never drift.
+
+  A modify template because omp rewrites config.yml when the user changes
+  models, themes, or toggles interactively: user-owned keys are preserved,
+  and only the policy and integration keys below are managed.
+
+  Known limits of omp's built-in policy vs Claude Code:
+  - omp has no built-in OS/filesystem sandbox; tools.restrictedFolders prompts
+    on folder access (failing closed headless/in subagents), and
+    extensions/guard.ts enforces hard blocks on denied secret paths and runs
+    dcg on bash commands.
+  - Claude's rtk command-rewriting hook, statusLine shell script,
+    worktree hooks, route-agent/laya model routing, and Claude-only plugins
+    are not ported; omp has its own built-in statusLine, worktree isolation,
+    and marketplace/plugin system.
+*/ -}}
+{{- $live := dict -}}
+{{- with .chezmoi.stdin | trim }}{{ $live = fromYaml . }}{{ end -}}
+{{- $d := fromYaml (includeTemplate "ai/ai-data.yaml.tmpl" .) -}}
+{{- $claude := includeTemplate "private_dot_claude/settings.json.tmpl" . | fromJson -}}
+{{- $home := .chezmoi.homeDir -}}
+
+{{- /*
+  Translate Claude Bash(...) allow/ask/deny rules into omp's ordered
+  bash.patterns list (first match wins: deny -> prompt -> allow).
+  Claude's `cmd:*` matches both bare `cmd` and `cmd <args>`, so emit both.
+*/ -}}
+{{- $patterns := list -}}
+{{- $seen := dict -}}
+{{- $addPattern := list -}}
+{{- range $spec := list
+      (list "deny" "deny")
+      (list "ask" "prompt")
+      (list "allow" "allow") -}}
+{{-   $claudeKind := index $spec 0 -}}
+{{-   $ompApproval := index $spec 1 -}}
+{{-   range $rule := get $claude.permissions $claudeKind -}}
+{{-     if hasPrefix "Bash(" $rule -}}
+{{-       $target := $rule | regexFind "\\(.*\\)$" | trimPrefix "(" | trimSuffix ")" -}}
+{{-       $matches := list -}}
+{{-       if hasSuffix ":*" $target -}}
+{{-         $base := trimSuffix ":*" $target -}}
+{{-         $matches = list $base (printf "%s *" $base) -}}
+{{-       else -}}
+{{-         $matches = list $target -}}
+{{-       end -}}
+{{-       range $m := $matches -}}
+{{-         if not (hasKey $seen $m) -}}
+{{-           $_ := set $seen $m true -}}
+{{-           $patterns = append $patterns (dict "match" $m "approval" $ompApproval) -}}
+{{-         end -}}
+{{-       end -}}
+{{-     end -}}
+{{-   end -}}
+{{-   if eq $claudeKind "ask" -}}
+{{- /* Extra prompt rules from destructive-commands not in Claude's shared ask list. */ -}}
+{{-     range $cmd := list "git merge" "gh pr merge" "gh release create" "gh workflow disable"
+              "glab mr merge" "glab ci delete" "kubectl cordon" "terraform apply"
+              "terraform workspace delete" "ssh-keygen -R"
+              "chezmoi" "git bisect run" "git submodule foreach" "git -c" -}}
+{{-       range $m := list $cmd (printf "%s *" $cmd) -}}
+{{-         if not (hasKey $seen $m) -}}
+{{-           $_ := set $seen $m true -}}
+{{-           $patterns = append $patterns (dict "match" $m "approval" "prompt") -}}
+{{-         end -}}
+{{-       end -}}
+{{-     end -}}
+{{-   end -}}
+{{- end -}}
+
+{{- /* Per-tool approval overrides: gate eval (not covered by bash.patterns) and allow laya MCP.
+       omp names MCP tools mcp__<server>_<tool> with any leading <server>_ stripped from <tool>. */ -}}
+{{- $toolApproval := dict "eval" "prompt" -}}
+{{- range $rule := $claude.permissions.allow -}}
+{{-   if hasPrefix "mcp__" $rule -}}
+{{-     $rest := trimPrefix "mcp__" $rule -}}
+{{-     $parts := splitList "__" $rest -}}
+{{-     if eq (len $parts) 2 -}}
+{{-       $server := index $parts 0 -}}
+{{-       $tool := trimPrefix (printf "%s_" $server) (index $parts 1) -}}
+{{-       $_ := set $toolApproval (printf "mcp__%s_%s" $server $tool) "allow" -}}
+{{-     else -}}
+{{-       $_ := set $toolApproval $rule "allow" -}}
+{{-     end -}}
+{{-   end -}}
+{{- end -}}
+
+{{- /*
+  Restricted folders: concrete directories from Claude's Read/Edit deny rules
+  and sandbox denyRead. Glob-based rules (*.age, .env, secrets/data) are
+  enforced with hard blocks by extensions/guard.ts.
+*/ -}}
+{{- $restricted := list -}}
+{{- range $rule := $claude.permissions.deny -}}
+{{-   if regexMatch "^(Read|Edit)\\(" $rule -}}
+{{-     $target := $rule | regexFind "\\(.*\\)$" | trimPrefix "(" | trimSuffix ")" -}}
+{{-     if hasSuffix "/**" $target -}}
+{{-       $dir := $target | trimSuffix "/**" | replace "~/" (printf "%s/" $home) -}}
+{{-       if and (hasPrefix "/" $dir) (not (contains "*" $dir)) -}}
+{{-         $restricted = append $restricted $dir -}}
+{{-       end -}}
+{{-     end -}}
+{{-   end -}}
+{{- end -}}
+{{- range $dir := $claude.sandbox.filesystem.denyRead -}}
+{{-   if not (contains "*" $dir) -}}
+{{-     $restricted = append $restricted (replace "~/" (printf "%s/" $home) $dir) -}}
+{{-   end -}}
+{{- end -}}
+{{- $restricted = $restricted | uniq | sortAlpha -}}
+
+{{- $tools := dict
+      "approval" $toolApproval
+      "restrictedFolders" $restricted -}}
+{{- if eq $claude.permissions.defaultMode "acceptEdits" -}}
+{{-   $_ := set $tools "approvalMode" "write" -}}
+{{- end -}}
+
+{{- $managed := dict
+      "defaultThinkingLevel" ($d.policy.effortLevel | default "medium")
+      "tools" $tools
+      "bash" (dict "gitGuard" true "patterns" $patterns)
+      "skills" (dict "enableAgentsUser" true)
+      "statusLine" (dict "showHookStatus" true) -}}
+
+{{- $merged := mergeOverwrite (deepCopy $live) $managed -}}
+{{- /* Replace list-valued managed keys wholesale so dropped rules do not linger. */ -}}
+{{- $_ := set $merged.tools "restrictedFolders" $restricted -}}
+{{- $_ := set $merged.tools "approval" $toolApproval -}}
+{{- $_ := set $merged.bash "patterns" $patterns -}}
+{{ $merged | toYaml }}
