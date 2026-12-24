@@ -85,12 +85,12 @@ cover what is specific to it; the machine-wide agent rules in
 ## Checks before reporting work done
 
 ```bash
-dyshellint <changed scripts>   # shellcheck + shfmt + its own rules
-prek run --all-files           # incl. betterleaks and detect-private-key
-scripts/test.sh --changed      # bats files covering what changed since main
-scripts/test.sh --pkgs         # the tool-list schema, on its own
-scripts/test.sh --secrets      # the secrets schema, on its own
-scripts/test.sh --all          # every bats file, once before a merge
+dyshellint <changed scripts>     # shellcheck + shfmt + its own rules
+prek run --files <changed files> # incl. betterleaks and detect-private-key
+scripts/test.sh --changed        # bats files covering what changed since main
+scripts/test.sh --pkgs           # the tool-list schema, on its own
+scripts/test.sh --secrets        # the secrets schema, on its own
+scripts/test.sh --all            # every bats file, once before a merge
 ```
 
 - Use `--changed` while working. `scripts/lib/test_select.sh` picks the bats
