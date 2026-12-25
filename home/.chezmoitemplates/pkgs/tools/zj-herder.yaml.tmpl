@@ -1,9 +1,9 @@
 name: zj-herdr
 method: binary
 github:
-  # Pinned to the fork for dsh and Antigravity detection, as in zellij's config.kdl; a pre-release is never "latest"
+  # Pinned to v0.3.6 (oh-my-pi, dsh and Antigravity detection), as in zellij's config.kdl; a pre-release is never "latest"
   repo: tuandzung/zj-herdr
-  version: v0.3.6-dsh.1
+  version: v0.3.6
   {{- $os := "unknown-linux-musl" }}
   {{- if eq .chezmoi.os "darwin" }}
   {{-   $os = "apple-darwin" }}
