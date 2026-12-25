@@ -1,0 +1,24 @@
+{{- if eq .osid "linux-ubuntu" -}}
+#!/usr/bin/env bash
+# @file load-apparmor.sh
+# @brief Load the AppArmor profile that lets agent sandboxes start
+# @description Swaps Ubuntu's bwrap profile for ours in the running kernel; at
+# boot the link in /etc/apparmor.d/disable does the same.
+. {{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh
+dybatpho::register_common_handlers
+
+dybatpho::header "Load AppArmor profile of bwrap"
+# profile hash: {{ include "etc/apparmor.d/bwrap.tmpl" | sha256sum }}
+if aa-enabled --quiet; then
+  # Ours first: it replaces Ubuntu's by name, so a failure leaves that in place.
+  apparmor_parser -r /etc/apparmor.d/bwrap
+  # Ubuntu's file also loads `unpriv_bwrap`. Remove it by name: `-R` on the file
+  # would take our `bwrap` along.
+  if grep '^unpriv_bwrap ' /sys/kernel/security/apparmor/profiles > /dev/null; then
+    printf '%s' unpriv_bwrap > /sys/kernel/security/apparmor/.remove
+  fi
+  dybatpho::success "Load AppArmor profile of bwrap done"
+else
+  dybatpho::warn "AppArmor is off, nothing to load"
+fi
+{{- end }}

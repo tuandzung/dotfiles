@@ -1,0 +1,17 @@
+{{- /*
+  Kept a template on purpose: rootmoi runs in `mode: symlink`, and a plain file
+  would make this policy, which root loads, a link to a user-writable file.
+*/ -}}
+# Lets bubblewrap create user namespaces and keep the capabilities inside them.
+# The sandbox of Claude Code (and srt) needs both for its seccomp step. Ubuntu's
+# bwrap-userns-restrict, disabled next to this file, denies the capabilities and
+# has a profile of the same name, so only one of the two can be loaded.
+# The cost: any local program can get such a namespace by running bwrap, which
+# is what Ubuntu's profile was there to stop.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}

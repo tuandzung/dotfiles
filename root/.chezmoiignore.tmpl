@@ -1,4 +1,5 @@
 .DS_Store
+**/CLAUDE.local.md
 
 {{- if eq .chezmoi.os "darwin" }}
 etc
@@ -14,6 +15,9 @@ Applications/Zen.app
 Applications
 {{- if or (ne .osid "linux-arch") (ne .osid "linux-ubuntu") }}
 etc/systemd
+{{- end }}
+{{- if ne .osid "linux-ubuntu" }}
+etc/apparmor.d
 {{- end }}
 {{- if ne .osid "linux-arch" }}
 etc/makepkg.conf
