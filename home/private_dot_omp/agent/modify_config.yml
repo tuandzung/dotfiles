@@ -8,10 +8,15 @@
   and only the policy and integration keys below are managed.
 
   Known limits of omp's built-in policy vs Claude Code:
-  - omp has no built-in OS/filesystem sandbox; tools.restrictedFolders prompts
-    on folder access (failing closed headless/in subagents), and
-    extensions/guard.ts enforces hard blocks on denied secret paths and runs
-    dcg on bash commands.
+  - omp has no built-in OS/filesystem sandbox. extensions/sandbox.ts runs bash
+    in one (Linux, with srt installed) and approves what runs there, which
+    relies on approvalMode `write` below: in it, every other command asks.
+    Its own header lists what the sandbox does not cover.
+  - tools.restrictedFolders prompts on folder access (failing closed
+    headless/in subagents), and extensions/guard.ts enforces hard blocks on
+    denied secret paths and runs dcg on bash commands.
+  - omp has no counterpart of Claude's auto mode, where a model judges each
+    call.
   - Claude's rtk command-rewriting hook, statusLine shell script,
     worktree hooks, route-agent/laya model routing, and Claude-only plugins
     are not ported; omp has its own built-in statusLine, worktree isolation,
