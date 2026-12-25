@@ -1,0 +1,26 @@
+#!{{ .bash }}
+# @file 04-setup-vale.sh
+# @brief Download the vale styles named in vale.ini
+# @description Runs again whenever vale.ini changes or neovim's Mason installs
+# vale, through the lines below. Neither a missing vale nor a failed download
+# stops the apply.
+# config={{ include "dot_config/vale.ini" | sha256sum }}
+{{- $vale := joinPath .chezmoi.homeDir ".local/share/nvim/mason/bin/vale" }}
+# vale={{ if stat $vale }}{{ $vale }}{{ end }}
+. "{{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh"
+dybatpho::register_common_handlers
+
+dybatpho::header "Setup vale"
+export VALE_CONFIG_PATH="{{ .chezmoi.homeDir }}/.config/vale.ini"
+export VALE_STYLES_PATH="{{ .chezmoi.homeDir }}/.local/share/vale"
+vale="{{ $vale }}"
+if ! dybatpho::is executable "${vale}"; then
+  dybatpho::warn "vale is not installed yet: open neovim to let Mason install it, then apply again"
+  exit 0
+fi
+dybatpho::ensure_dir "${VALE_STYLES_PATH}" > /dev/null
+if "${vale}" sync; then
+  dybatpho::success "Setup vale"
+else
+  dybatpho::warn "Could not download the vale styles, run: vale sync"
+fi
