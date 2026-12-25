@@ -60,7 +60,7 @@ setup_file() {
     <<< "" > "${BASE}/config.yml"
 
   cat > "${BASE}/harness.ts" << 'EOF'
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 const base = process.env.OMP_SANDBOX_BASE;
 export default async function (pi) {
   const { default: sandbox } = await import(process.env.OMP_SANDBOX_EXT);
@@ -75,38 +75,54 @@ export default async function (pi) {
   const emit = async (name, event, ctx) => {
     for (const fn of handlers[name] ?? []) await fn(event, ctx);
   };
+  const runCase = async (c) => {
+    const out = { registered: tool !== undefined };
+    const ctx = {
+      cwd: c.cwd ?? process.cwd(),
+      hasUI: true,
+      ui: { setStatus: (k, v) => { status[k] = v; } },
+      invokeTool: async (params) => {
+        out.invoked = params;
+        const settings = /\/[^' ]*\/settings\/\d+\.json/.exec(params.command);
+        if (settings) out.config = JSON.parse(readFileSync(settings[0], "utf8"));
+        if (c.failToStart) throw new Error("not started");
+        const proc = Bun.spawn(["bash", "-c", params.command], {
+          cwd: c.cwd && existsSync(c.cwd) ? c.cwd : process.cwd(),
+          stdout: "pipe", stderr: "pipe", env: { ...process.env, ...c.env },
+        });
+        if (c.killAfter) setTimeout(() => proc.kill("SIGTERM"), c.killAfter);
+        const output = Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+        // omp returns from a long command while it runs on in the background.
+        if (c.background) return { background: true };
+        const [stdout, stderr] = await output;
+        // `content` is omp's form of a result, the rest is for the tests.
+        return { stdout, stderr, exit: await proc.exited, content: [{ type: "text", text: stdout + stderr }] };
+      },
+    };
+    const started = Date.now();
+    try {
+      if (c.setup) Bun.spawnSync(["bash", "-c", c.setup]);
+      if (c.delay) await Bun.sleep(c.delay);
+      await emit("session_start", {}, ctx);
+      out.status = status.sandbox ?? null;
+      if (tool) {
+        if (!c.noApproval) out.approval = tool.approval(c.params, undefined, undefined);
+        out.schema = Object.keys(tool.parameters.toJsonSchema().properties);
+        if (c.breakAfterApproval) ctx.cwd = "/";
+        const signal = c.abortAfter ? AbortSignal.timeout(c.abortAfter) : undefined;
+        if (c.run) out.result = await tool.execute("id", c.params, signal, undefined, ctx);
+      }
+    } catch (error) {
+      out.error = String(error);
+    }
+    out.ms = Date.now() - started;
+    return out;
+  };
   pi.on("session_start", async () => {
     for (const c of JSON.parse(readFileSync(`${base}/cases.json`, "utf8"))) {
-      const out = { registered: tool !== undefined };
-      const ctx = {
-        cwd: c.cwd ?? process.cwd(),
-        hasUI: true,
-        ui: { setStatus: (k, v) => { status[k] = v; } },
-        invokeTool: async (params) => {
-          out.invoked = params;
-          const proc = Bun.spawn(["bash", "-c", params.command], {
-            cwd: process.cwd(), stdout: "pipe", stderr: "pipe", env: { ...process.env, ...c.env },
-          });
-          if (c.killAfter) setTimeout(() => proc.kill("SIGTERM"), c.killAfter);
-          const [stdout, stderr] = await Promise.all([
-            new Response(proc.stdout).text(), new Response(proc.stderr).text(),
-          ]);
-          return { stdout, stderr, exit: await proc.exited };
-        },
-      };
-      try {
-        await emit("session_start", {}, ctx);
-        out.status = status.sandbox ?? null;
-        if (tool) {
-          out.approval = tool.approval(c.params, undefined, undefined);
-          out.schema = Object.keys(tool.parameters.toJsonSchema().properties);
-          if (c.breakAfterApproval) ctx.cwd = "/";
-          if (c.run) out.result = await tool.execute("id", c.params, undefined, undefined, ctx);
-        }
-      } catch (error) {
-        out.error = String(error);
+      for (const out of await Promise.all((c.parallel ?? [c]).map(runCase))) {
+        appendFileSync(`${base}/out.jsonl`, `${JSON.stringify(out)}\n`);
       }
-      appendFileSync(`${base}/out.jsonl`, `${JSON.stringify(out)}\n`);
     }
     await emit("session_shutdown", {}, {});
     process.exit(0);
@@ -115,10 +131,21 @@ export default async function (pi) {
 EOF
 
   export EXT="${BASE}/sandbox.ts"
+  # Asked of srt itself, not of the extension: a broken extension has to fail
+  # these tests, not skip them.
   SANDBOX_WORKS=""
-  drive '[{"params":{"command":"true"},"run":true}]'
-  [[ "$(jq -r '.result.exit' "${BASE}/out.jsonl")" != 0 || "$(jq -r '.approval' "${BASE}/out.jsonl")" != write ]] \
-    || SANDBOX_WORKS=true
+  local cli="${node_root}/lib/node_modules/@anthropic-ai/sandbox-runtime/dist/cli.js"
+  local settings='{"network": {"allowedDomains": [], "deniedDomains": [], "allowAllUnixSockets": true},
+    "filesystem": {"denyRead": [], "allowRead": [], "allowWrite": [], "denyWrite": []}}'
+  printf '%s' "${settings}" > "${BASE}/probe.json"
+  local missing=""
+  for tool in bwrap socat rg fd; do
+    command -v "${tool}" > /dev/null || missing="${tool}"
+  done
+  if [[ -z "${missing}" && -f "${cli}" ]] \
+    && (cd "${PROJECT}" && node "${cli}" -s "${BASE}/probe.json" -c true) > /dev/null 2>&1; then
+    SANDBOX_WORKS=true
+  fi
   export SANDBOX_WORKS
 }
 
@@ -148,6 +175,14 @@ one() {
 
 field() {
   jq -r "$1" "${BASE}/out.jsonl"
+}
+
+# Listen on a socket in the background; sets the caller's pid.
+listen() {
+  python3 -c 'import socket,sys,time
+s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(); time.sleep(60)' "$1" 3>&- &
+  pid=$!
+  until [[ -S "$1" ]]; do sleep 0.1; done
 }
 
 need_sandbox() {
@@ -277,10 +312,7 @@ need_sandbox() {
   need_sandbox
   command -v python3 > /dev/null || skip "python3 is not installed"
   local sock="${PROJECT}/s.sock" pid
-  python3 -c 'import socket,sys,time
-s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(); time.sleep(60)' "${sock}" 3>&- &
-  pid=$!
-  until [[ -S "${sock}" ]]; do sleep 0.1; done
+  listen "${sock}"
   one "python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"${sock}\"); print(\"CONNECTED\")'"
   kill "${pid}"
   [ "$(field .approval)" = "write" ]
@@ -317,6 +349,10 @@ s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(); time.sleep(6
   [ "$(field .result.exit)" != "0" ]
   one 'curl --noproxy "*" -sS -m 5 https://1.1.1.1'
   [ "$(field .result.exit)" != "0" ]
+  # Without this one, a machine or sandbox with no network at all would pass.
+  curl -sS -m 10 -o /dev/null https://pypi.org 2> /dev/null || skip "offline: an allowed host is not checked"
+  one 'curl -sS -m 10 -o /dev/null -w "%{http_code}" https://pypi.org'
+  [ "$(field .result.exit)" = "0" ]
 }
 
 @test "preload variables do not reach the launcher outside the sandbox" {
@@ -335,7 +371,8 @@ s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(); time.sleep(6
 
 @test "stopping the launcher stops the sandboxed command" {
   need_sandbox
-  one 'sleep 4; touch late.txt' '{"killAfter":1000}'
+  one 'touch started.txt; sleep 4; touch late.txt' '{"killAfter":2500}'
+  [ -e "${PROJECT}/started.txt" ]
   sleep 5
   [ ! -e "${PROJECT}/late.txt" ]
 }
@@ -369,6 +406,289 @@ s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(); time.sleep(6
   [ "$(field .approval)" = "write" ]
   [ "$(field .invoked)" = "null" ]
   [[ "$(field .error)" == *sandbox* ]]
+}
+
+@test "mutation: a launcher that breaks fails these tests instead of skipping them" {
+  need_sandbox
+  grep -q '"-s", file, "-c", command' "${EXT}"
+  sed 's/"-s", file, "-c", command/"-s", file, "--broken"/' "${EXT}" > "${BASE}/mutant-launch.ts"
+  one 'echo hi | tr h H; exit 7' '{}' "${BASE}/mutant-launch.ts"
+  [ "$(field .approval)" != "write" ]
+  [ -n "${SANDBOX_WORKS}" ]
+}
+
+@test "below the top of a repository omp asks, and git keeps working" {
+  need_sandbox
+  local repo="${FAKE_HOME}/repo"
+  mkdir -p "${repo}/a/b"
+  command git init -q "${repo}"
+  drive "$(jq -nc --arg r "${repo}" '["\($r)/a/b", "\($r)/a", $r
+    | {cwd: ., params: {command: "ls && git rev-parse --is-inside-work-tree"}, run: true}]')"
+  [ "$(field .approval)" = $'exec\nexec\nwrite' ]
+  [ "$(field .result.exit)" = $'0\n0\n0' ]
+  [[ "$(field .status | head -1)" == *"top of its repository"* ]]
+}
+
+@test "a secret below a directory with pattern characters is hidden, its neighbour is not" {
+  need_sandbox
+  local app="${FAKE_HOME}/app"
+  mkdir -p "${app}/[slug]" "${app}/x{y}" "${app}/z*"
+  printf 'FAKE-SLUG\n' | tee "${app}/[slug]/.env" "${app}/x{y}/.env" "${app}/z*/.env" > /dev/null
+  printf 'page\n' > "${app}/[slug]/page.txt"
+  one "cat '[slug]/.env' 'x{y}/.env' 'z*/.env' '[slug]/page.txt'" "$(jq -nc --arg c "${app}" '{cwd: $c}')"
+  [ "$(field .approval)" = "write" ]
+  [ "$(field .result.stdout)" = "page" ]
+  # As plain text, srt would search for each of them as a pattern as well.
+  jq -e '.config.filesystem.denyRead | length > 3 and all(.literal)' "${BASE}/out.jsonl"
+}
+
+@test "a secret whose path is not UTF-8 stops the command, as srt cannot be told of it" {
+  need_sandbox
+  local app="${FAKE_HOME}/bytes"
+  mkdir -p "${app}/"$'\xff'
+  printf 'FAKE-BYTES\n' > "${app}/"$'\xff/.env'
+  one 'cat ./*/.env' "$(jq -nc --arg c "${app}" '{cwd: $c}')"
+  [ "$(field .invoked)" = "null" ]
+  [ "$(field .error)" != "null" ]
+}
+
+@test "a socket with pattern characters in its path is hidden too" {
+  need_sandbox
+  command -v python3 > /dev/null || skip "python3 is not installed"
+  mkdir -p "${PROJECT}/[s]"
+  local sock="${PROJECT}/[s]/s.sock" pid
+  listen "${sock}"
+  one "python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"${sock}\"); print(\"CONNECTED\")'"
+  kill "${pid}"
+  [ "$(field .approval)" = "write" ]
+  [ "$(field .result.stdout)" = "" ]
+}
+
+@test "a socket that goes away while a command starts does not fail it" {
+  need_sandbox
+  command -v python3 > /dev/null || skip "python3 is not installed"
+  local sock="${FAKE_HOME}/outside/gone.sock" armed="${BASE}/armed" wrapper="${BASE}/late-bwrap" pid
+  # Removes the socket when srt has looked at it already, once.
+  # shellcheck disable=SC2016 # expands in the wrapper
+  printf '#!/bin/sh\n[ "$1" = --version ] || [ ! -e "%s" ] || rm "%s" "%s"\nexec "%s" "$@"\n' \
+    "${armed}" "${armed}" "${sock}" "$(command -v bwrap)" > "${wrapper}"
+  chmod +x "${wrapper}"
+  sed "s#^const BWRAP = .*#const BWRAP = \"${wrapper}\";#" "${EXT}" > "${BASE}/late.ts"
+  # Once for the first command, once for the check at the start of a session.
+  listen "${sock}"
+  drive "$(jq -nc --arg a "${armed}" \
+    '[{params: {command: "true"}}, {params: {command: "echo ran"}, run: true, setup: "touch \($a)"}]')" \
+    "${BASE}/late.ts"
+  kill "${pid}"
+  [ ! -e "${armed}" ]
+  [ "$(jq -s -r '.[1].result.stdout' "${BASE}/out.jsonl")" = "ran" ]
+  listen "${sock}"
+  touch "${armed}"
+  one 'echo ran' '{}' "${BASE}/late.ts"
+  kill "${pid}"
+  [ ! -e "${armed}" ]
+  [ "$(field .approval)" = "write" ]
+}
+
+@test "a working directory in or below a protected folder asks" {
+  need_sandbox
+  local ent="${FAKE_HOME}/Working/Enterprise" dirs
+  mkdir -p "${PROJECT}/secrets/data/deep" "${ent}/x/.kube/deep" "${ent}/y/.docker-z/deep" \
+    "${BASE}/tree/.worktrees/w/secrets/deep" "${PROJECT}/.env.d"
+  dirs="$(jq -nc '$ARGS.positional' --args "${PROJECT}/secrets/data" "${PROJECT}/secrets/data/deep" \
+    "${ent}/x/.kube" "${ent}/x/.kube/deep" "${ent}/y/.docker-z" "${ent}/y/.docker-z/deep" \
+    "${BASE}/tree/.worktrees/w/secrets" "${BASE}/tree/.worktrees/w/secrets/deep" "${PROJECT}/.env.d")"
+  drive "$(jq -nc --argjson d "${dirs}" '[$d[] | {cwd: ., params: {command: "ls"}}]')"
+  [ "$(field .approval | sort | uniq -c | tr -s ' ')" = " 9 exec" ]
+}
+
+@test "a working directory that a hidden path resolves to never runs sandboxed" {
+  need_sandbox
+  # Only the search finds this one: the pattern names the link, not the target.
+  mkdir -p "${FAKE_HOME}/kube-store" "${FAKE_HOME}/Working/Enterprise/linked"
+  printf 'FAKE-LINKED\n' > "${FAKE_HOME}/kube-store/config"
+  ln -sfn "${FAKE_HOME}/kube-store" "${FAKE_HOME}/Working/Enterprise/linked/.kube"
+  one 'cat config' "$(jq -nc --arg c "${FAKE_HOME}/kube-store" '{cwd: $c}')"
+  rm "${FAKE_HOME}/Working/Enterprise/linked/.kube"
+  [ "$(field .invoked)" = "null" ]
+  [[ "$(field .error)" == *"is protected"* ]]
+}
+
+@test "a working directory whose name is a pattern asks" {
+  need_sandbox
+  local name
+  local -a dirs=()
+  for name in 'a{b' 'a}b' 'a{b,c}' 'a\b' 'a[b]' 'a*' 'a?'; do
+    mkdir -p "${FAKE_HOME}/names/${name}"
+    printf 'FAKE-NAME\n' > "${FAKE_HOME}/names/${name}/.env"
+    dirs+=("${FAKE_HOME}/names/${name}")
+  done
+  drive "$(jq -nc '[$ARGS.positional[] | {cwd: ., params: {command: "cat .env"}}]' --args "${dirs[@]}")"
+  [ "$(field .approval | sort | uniq -c | tr -s ' ')" = " 7 exec" ]
+}
+
+@test "a linked .git or .omp asks, as the link itself could be replaced" {
+  need_sandbox
+  local dir="${FAKE_HOME}/links"
+  mkdir -p "${dir}/git" "${dir}/omp" "${dir}/store"
+  touch "${dir}/store/x"
+  ln -sfn "${dir}/store" "${dir}/git/.git"
+  ln -sfn "${dir}/store" "${dir}/omp/.omp"
+  drive "$(jq -nc --arg d "${dir}" '["git", "omp"] | map({cwd: "\($d)/\(.)", params: {command: "ls"}})')"
+  [ "$(field .approval)" = $'exec\nexec' ]
+}
+
+@test "one command ending does not lift the protection of another" {
+  need_sandbox
+  local dir="${FAKE_HOME}/turns" name
+  for name in .omp .git; do
+    mkdir -p "${dir}${name}"
+    # The first one makes the placeholder and removes it when it ends.
+    drive "$(jq -nc --arg d "${dir}${name}" --arg n "${name}" '[{parallel: [
+      {cwd: $d, params: {command: "sleep 2"}, run: true},
+      {cwd: $d, params: {command: "sleep 3; mkdir \($n) && echo LIFTED"}, run: true, delay: 1000}]}]')"
+    [ "$(field .approval)" = $'write\nwrite' ]
+    [ "$(field '.result.stdout | select(. != "")')" = "" ]
+    [ "$(jq -s '.[1].result.exit' "${BASE}/out.jsonl")" != "0" ]
+  done
+}
+
+@test "a command in the background keeps its turn until it ends" {
+  need_sandbox
+  local dir="${FAKE_HOME}/background"
+  mkdir -p "${dir}"
+  drive "$(jq -nc --arg d "${dir}" '[
+    {cwd: $d, params: {command: "sleep 3"}, run: true, background: true},
+    {cwd: $d, params: {command: "sleep 3; mkdir .omp && echo LIFTED"}, run: true}]')"
+  [ "$(jq -s '.[0].result.background' "${BASE}/out.jsonl")" = "true" ]
+  [ "$(jq -s '.[1].result.stdout' "${BASE}/out.jsonl")" = '""' ]
+  [ "$(jq -s '.[1].ms > 5000' "${BASE}/out.jsonl")" = "true" ]
+}
+
+@test "a stopped, failed or cancelled command gives its turn back" {
+  need_sandbox
+  local dir="${FAKE_HOME}/release"
+  mkdir -p "${dir}"
+  # Each of these leaves early; the last one still runs.
+  drive "$(jq -nc --arg d "${dir}" '[{parallel: ([
+      {params: {command: "sleep 30"}, killAfter: 3000},
+      {params: {command: "echo never"}, failToStart: true, delay: 200},
+      {params: {command: "echo waiting"}, abortAfter: 300, delay: 400},
+      {params: {command: "echo last"}, delay: 600}] | map(. + {cwd: $d, run: true}))}]')"
+  [ "$(jq -s -r '.[1].error' "${BASE}/out.jsonl")" = "Error: not started" ]
+  [ "$(jq -s '.[2].invoked' "${BASE}/out.jsonl")" = "null" ]
+  [ "$(jq -s '.[2].ms < 2500' "${BASE}/out.jsonl")" = "true" ]
+  [ "$(jq -s -r '.[3].result.stdout' "${BASE}/out.jsonl")" = "last" ]
+  [ "$(jq -s '.[3].ms < 15000' "${BASE}/out.jsonl")" = "true" ]
+}
+
+@test "a command that waits too long for its turn says why" {
+  need_sandbox
+  local dir="${FAKE_HOME}/waiting"
+  mkdir -p "${dir}"
+  sed 's/^const TURN_WAIT_MS = .*/const TURN_WAIT_MS = 500;/' "${EXT}" > "${BASE}/short-wait.ts"
+  drive "$(jq -nc --arg d "${dir}" '[{parallel: [
+    {cwd: $d, params: {command: "sleep 3"}, run: true},
+    {cwd: $d, params: {command: "echo late"}, run: true, delay: 300}]}]')" "${BASE}/short-wait.ts"
+  [ "$(jq -s '.[1].invoked' "${BASE}/out.jsonl")" = "null" ]
+  [[ "$(jq -s -r '.[1].error' "${BASE}/out.jsonl")" == *"another command"* ]]
+}
+
+@test "commands run side by side once .omp and .git are there" {
+  need_sandbox
+  local dir="${FAKE_HOME}/parallel"
+  mkdir -p "${dir}/.omp"
+  touch "${dir}/.omp/config.yml"
+  command git init -q "${dir}"
+  drive "$(jq -nc --arg d "${dir}" '[{parallel: [
+    {cwd: $d, params: {command: "sleep 3"}, run: true}, {cwd: $d, params: {command: "sleep 3.0"}, run: true}]}]')"
+  [ "$(jq -s '[.[].ms] | max < 5500' "${BASE}/out.jsonl")" = "true" ]
+}
+
+@test "a call keeps its own working directory while another one starts" {
+  need_sandbox
+  mkdir -p "${FAKE_HOME}/other"
+  drive "$(jq -nc --arg p "${PROJECT}" --arg o "${FAKE_HOME}/other" '[{parallel: [
+    {cwd: $p, params: {command: "true"}, run: true}, {cwd: $o, params: {command: "true "}, run: true}]}]')"
+  [ "$(field '.config.filesystem.allowWrite[0] | .path? // .')" = "${PROJECT}"$'\n'"${FAKE_HOME}/other" ]
+}
+
+@test "the search for secrets recovers from a failure and sees new worktrees" {
+  need_sandbox
+  local fd real_fd worktree="${BASE}/tree/.worktrees/new/secrets"
+  fd="${BASE}/flaky-fd"
+  real_fd="$(command -v fd)"
+  printf '#!/bin/sh\n[ ! -e "%s" ] || exit 1\nexec "%s" "$@"\n' "${BASE}/fd-broken" "${real_fd}" > "${fd}"
+  chmod +x "${fd}"
+  touch "${BASE}/fd-broken"
+  sed "s#^const FD = .*#const FD = \"${fd}\";#" "${EXT}" > "${BASE}/flaky.ts"
+  drive "$(jq -nc --arg b "${BASE}/fd-broken" --arg w "${worktree}" '[
+    {params: {command: "echo one"}, run: true},
+    {params: {command: "echo two"}, run: true, setup: "rm \($b)"},
+    {params: {command: "cat \($w)/x"}, run: true, setup: "mkdir -p \($w); echo FAKE-WORKTREE > \($w)/x"}]')" \
+    "${BASE}/flaky.ts"
+  [[ "$(jq -s -r '.[0].error' "${BASE}/out.jsonl")" == *"cannot look up"* ]]
+  [ "$(jq -s -r '.[1].result.stdout' "${BASE}/out.jsonl")" = "two" ]
+  [ "$(jq -s -r '.[2].result.stdout' "${BASE}/out.jsonl")" = "" ]
+}
+
+@test "stopping a call stops the search for secrets" {
+  need_sandbox
+  local fd="${BASE}/slow-fd"
+  printf '#!/bin/sh\nexec sleep 20\n' > "${fd}"
+  chmod +x "${fd}"
+  sed "s#^const FD = .*#const FD = \"${fd}\";#" "${EXT}" > "${BASE}/slow.ts"
+  one 'echo hi' '{"abortAfter":500}' "${BASE}/slow.ts"
+  [ "$(field .invoked)" = "null" ]
+  [ "$(field '.ms < 10000')" = "true" ]
+}
+
+@test "protected folders inside the working directory stay hidden and unwritable" {
+  need_sandbox
+  # A read rule below the cwd, one below a folder that is read-only, and
+  # folders that both lists hold.
+  local dir="${FAKE_HOME}/.config"
+  mkdir -p "${dir}/rclone" "${dir}/sops/age" "${dir}/.omp"
+  printf 'FAKE-CONFIG\n' | tee "${dir}/rclone/rclone.conf" "${dir}/sops/age/keys.txt" "${dir}/.omp/.env" > /dev/null
+  printf 'plain\n' > "${dir}/.omp/config.yml"
+  drive "$(jq -nc --arg d "${dir}" '[
+    "cat rclone/rclone.conf sops/age/keys.txt .omp/.env", "cat .omp/config.yml", "echo x > .omp/config.yml",
+    "echo x > rclone/rclone.conf", "mv rclone moved", "mv .omp moved"
+    | {cwd: $d, params: {command: .}, run: true}]')"
+  run cat "${BASE}/out.jsonl"
+  [[ "${output}" != *FAKE-CONFIG* ]]
+  [ "$(field '.result.stdout | select(. != "")')" = "plain" ]
+  # The write to rclone lands in the empty folder that hides it, and is lost.
+  [ "$(field '.result.exit == 0')" = $'false\ntrue\nfalse\ntrue\nfalse\nfalse' ]
+  [ "$(cat "${dir}/rclone/rclone.conf" "${dir}/.omp/config.yml")" = $'FAKE-CONFIG\nplain' ]
+}
+
+@test "no writable path lies in a hidden one, which would show it again" {
+  need_sandbox
+  one 'true'
+  # srt mounts the writable paths back over the hidden folder that holds them.
+  jq -e '.config.filesystem | [.denyRead[] | .path? // .] as $hidden
+    | [.allowWrite[] | .path? // .] | length > 2 and all(. as $w | $hidden
+      | all(. as $h | $w != $h and ($w | startswith($h + "/") | not)))' "${BASE}/out.jsonl"
+}
+
+@test "a deny rule wins over unsandboxed, and an unknown input asks" {
+  drive '[
+    {"params":{"command":"age -d x","unsandboxed":true}},
+    {"params":{"command":"ls","env":{"A":"b"}}},
+    {"params":{"command":"git status","cwd":"/"}},
+    {"params":{"command":"age -d x","cwd":"/"}}
+  ]'
+  [ "$(field .approval.policy)" = $'deny\nprompt\nprompt\ndeny' ]
+}
+
+@test "a call without a recorded approval is judged again" {
+  need_sandbox
+  drive "$(jq -nc --arg s "${FAKE_HOME}/.ssh" '[
+    {params: {command: "echo hi"}, run: true, noApproval: true},
+    {params: {command: "ls"}, cwd: $s, run: true, noApproval: true}]')"
+  [[ "$(jq -s -r '.[0].invoked.command' "${BASE}/out.jsonl")" == *"/dist/cli.js"* ]]
+  [ "$(jq -s '.[1].invoked' "${BASE}/out.jsonl")" = "null" ]
 }
 
 @test "config keeps the write approval mode the sandbox relies on" {

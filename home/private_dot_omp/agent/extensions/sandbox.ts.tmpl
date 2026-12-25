@@ -17,13 +17,24 @@
   - AppArmor's bwrap-userns-restrict profile breaks srt's seccomp step, which
     blocks unix sockets. It is off (allowAllUnixSockets); /run is hidden
     instead, with every socket path bound when the command starts. A socket
-    created later, outside /run, can be reached.
+    created later, outside /run, can be reached, and so can one bound by a
+    relative path, as the kernel does not say where that is.
   - Only bash is sandboxed. omp's own shell state (cd, exports) does not carry
     over between sandboxed commands, and its URL paths need a prompt.
   - Commands inherit omp's environment, tokens in it included. The network
     allowlist is what keeps those in.
-  - A repository a command creates below the working directory has hooks and
-    config it wrote itself; git run in there later is not sandboxed.
+  - Below the working directory, hooks and config of git can be planted: in a
+    repository a command creates, in one deeper than srt searches (3 levels),
+    and through the .git file of an existing worktree. git run in there later
+    is not sandboxed.
+  - Of the *.age files, only those at the top of the working directory are
+    hidden, as in Claude.
+  - Without both a .git and a .omp in the working directory, commands take
+    turns: srt lifts the protection of a missing one when any command ends.
+    A second omp in the same directory does not wait, and what srt protects on
+    its own (.mcp.json, .bashrc, ...) has the same gap when both are there.
+  - Below the top of a repository nothing is sandboxed, and omp asks:
+    protecting the missing .git there breaks git.
   - Subagents run in yolo: what is excluded from the sandbox runs there
     unasked, and what has to ask is refused.
 */ -}}
@@ -56,9 +67,19 @@
 {{- $read = concat $read (list "~/.omp/agent/agent.db" "~/.omp/agent/agent.db-wal" "/run" "/tmp/.X11-unix") -}}
 {{- /* What runs outside the sandbox: omp's settings and extensions, and srt. The rest is what srt makes writable by itself. */ -}}
 {{- $write = concat $write (list "~/.omp" "~/.local/share/mise" "/tmp/claude" "~/.npm/_logs" "~/.claude/debug") -}}
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const HOME = {{ $home | toJson }};
 const ENABLED = {{ and $sandbox.enabled $sandbox.autoAllowBashIfSandboxed | toJson }};
@@ -95,7 +116,7 @@ const DESCRIPTION = `Commands run in a sandbox and need no approval, pipes and l
 type Decision = { kind: "sandbox" | "native" | "unavailable"; approval: unknown };
 
 const expand = (path: string): string => (path.startsWith("~/") ? `${HOME}/${path.slice(2)}` : path);
-const isGlob = (path: string): boolean => /[*?[\]]/.test(path);
+const isGlob = (path: string): boolean => /[*?[\]{}\\]/.test(path);
 const isBelow = (path: string, dir: string): boolean => path === dir || path.startsWith(dir === "/" ? "/" : `${dir}/`);
 const quote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
 
@@ -110,11 +131,54 @@ function real(path: string): string {
 // `dir/**` is the directory itself; nothing else in the lists is rewritten.
 const whole = (path: string): string => expand(path).replace(/\/\*\*$/, "");
 const fixed = (paths: readonly string[]): string[] => paths.map(whole).filter((path) => !isGlob(path));
+// A path srt must not read as a pattern.
+const literal = (path: string) => ({ path, literal: true });
+const HOME_GLOBS = DENY_READ.map(whole).filter(isGlob);
+const isWorktree = (pattern: string): boolean => pattern.includes("/.worktrees/");
+const BELOW_CWD = DENY_READ_BELOW_CWD.map((path) => path.replace(/\/\*\*$/, ""));
+
+// A pattern as the directory it starts from and the rest.
+function split(pattern: string): [string, string] {
+  const parts = pattern.split("/");
+  const first = parts.findIndex(isGlob);
+  return [parts.slice(0, first).join("/"), parts.slice(first).join("/")];
+}
+
+const ancestors = (dir: string): string[] => (dir === "/" ? ["/"] : [dir, ...ancestors(dirname(dir))]);
+
+// The patterns as absolute ones, to test the working directory against.
+const PROTECTED = [
+  ...[...HOME_GLOBS, ...DENY_WRITE.map(whole).filter(isGlob)].map((pattern) => {
+    const [root, rest] = split(pattern);
+    return new Bun.Glob(`${real(root)}/${rest}`);
+  }),
+  ...BELOW_CWD.map((pattern) => new Bun.Glob(`/**/${pattern.replace(/^\*\*\//, "")}`)),
+];
+
+// Missing, or the empty file or directory srt puts there while a command runs.
+function isAbsent(path: string): boolean {
+  try {
+    const stat = lstatSync(path);
+    if (stat.isDirectory()) return readdirSync(path).length === 0;
+    return stat.isFile() && stat.size === 0;
+  } catch (error) {
+    return (error as { code?: string }).code === "ENOENT";
+  }
+}
+
+function isLink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
 
 // What `pattern` matches below `root`. srt can expand a glob too, but takes
 // up to 2 seconds for each. fd skips directories it may not read; any other
 // failure throws, so the command does not run with a secret left visible.
-async function matches(root: string, pattern: string): Promise<string[]> {
+async function matches(root: string, pattern: string, signal?: AbortSignal): Promise<string[]> {
+  if (isGlob(root)) throw new Error(`sandbox: ${root} would be read as a pattern`);
   if (!existsSync(root)) return [];
   const proc = Bun.spawn([FD, "--unrestricted", "--absolute-path", "--print0", "--glob", "--full-path", `${root}/${pattern}`, root], {
     cwd: "/",
@@ -122,27 +186,73 @@ async function matches(root: string, pattern: string): Promise<string[]> {
     stdout: "pipe",
     stderr: "pipe",
     timeout: 30_000,
+    signal,
   });
-  const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+  const [out, err] = await Promise.all([new Response(proc.stdout).arrayBuffer(), new Response(proc.stderr).text()]);
   if ((await proc.exited) !== 0) throw new Error(`sandbox: cannot look up ${pattern} in ${root}: ${err.trim().slice(0, 300)}`);
-  // srt would read a hit with glob characters as a pattern: hide its parent.
-  const literal = (path: string) => {
-    const parts = path.split("/");
-    const at = parts.findIndex(isGlob);
-    return (at < 0 ? parts : parts.slice(0, at)).join("/");
-  };
-  return out.split("\0").filter(Boolean).map((path) => literal(path.replace(/\/$/, "")));
+  // Fatal, as a name that is not UTF-8 would come out as another path.
+  const names = new TextDecoder("utf-8", { fatal: true }).decode(out).split("\0").filter(Boolean);
+  return names.map((path) => path.replace(/\/$/, ""));
 }
 
-async function expandGlobs(patterns: readonly string[]): Promise<string[]> {
-  const found = await Promise.all(
-    patterns.map((pattern) => {
-      const parts = pattern.split("/");
-      const first = parts.findIndex(isGlob);
-      return matches(parts.slice(0, first).join("/"), parts.slice(first).join("/"));
-    }),
-  );
-  return found.flat();
+const expandGlobs = async (patterns: readonly string[], signal?: AbortSignal): Promise<string[]> =>
+  (await Promise.all(patterns.map((pattern) => matches(...split(pattern), signal)))).flat();
+
+// srt protects a .omp or .git that is not there with an empty placeholder,
+// and removes it when its command ends. That lifts the protection from every
+// other command still running there, so these take turns. Subagents load this
+// file again, hence the global.
+const TURN_WAIT_MS = 120_000;
+const turns: Map<string, Promise<void>> = ((globalThis as any)[Symbol.for("omp-sandbox.turns")] ??= new Map());
+
+async function takeTurn(dir: string, signal?: AbortSignal): Promise<() => void> {
+  if (!isAbsent(join(dir, ".omp")) && !isAbsent(join(dir, ".git"))) return () => {};
+  const before = turns.get(dir) ?? Promise.resolve();
+  const turn = Promise.withResolvers<void>();
+  const mine = before.then(() => turn.promise);
+  turns.set(dir, mine);
+  void mine.then(() => {
+    if (turns.get(dir) === mine) turns.delete(dir);
+  });
+  const giveUp = Promise.withResolvers<never>();
+  const stop = () => giveUp.reject(new Error("sandbox: stopped while waiting for another command"));
+  const late = () =>
+    giveUp.reject(
+      new Error(
+        `sandbox: another command is still running in ${dir}, maybe in the background. Without both a .git and a .omp ` +
+          "there, commands take turns. Wait for it or stop it, then try again.",
+      ),
+    );
+  const timer = setTimeout(late, TURN_WAIT_MS);
+  signal?.addEventListener("abort", stop, { once: true });
+  if (signal?.aborted) stop();
+  try {
+    await Promise.race([before, giveUp.promise]);
+    return turn.resolve;
+  } catch (error) {
+    turn.resolve();
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
+  }
+}
+
+// Whether a process with this settings file is still there. A call returns
+// before its command ends when that is stopped or goes on in the background.
+function isRunning(settings: string): boolean {
+  return readdirSync("/proc").some((pid) => {
+    if (!/^\d+$/.test(pid)) return false;
+    try {
+      return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes(settings);
+    } catch {
+      return false;
+    }
+  });
+}
+
+async function ended(settings: string): Promise<void> {
+  while (isRunning(settings)) await new Promise((resolve) => setTimeout(resolve, 200).unref());
 }
 
 // Bound socket paths of this machine. Without srt's seccomp step a visible
@@ -158,6 +268,12 @@ function socketPaths(): string[] {
   return [...paths];
 }
 
+const SOCKET_TRIES = 3;
+// Whether bwrap gave up because a socket went away between the look at the
+// list and the mount. Nothing of the command has run then.
+const lostSocket = (output: string, sockets: readonly string[]): boolean =>
+  output.includes("bwrap: Can't ") && sockets.some((path) => output.includes(path) && !existsSync(path));
+
 export default function sandboxExtension(pi: any) {
   if (!ENABLED) return;
   const { BashTool, Settings, settings } = pi.pi;
@@ -171,6 +287,9 @@ export default function sandboxExtension(pi: any) {
     hasUI: false,
     cwd: process.cwd(),
   });
+
+  const parameters = ALLOW_UNSANDBOXED ? builtin.parameters.merge({ "unsandboxed?": "boolean" }) : builtin.parameters;
+  const INPUTS = new Set(Object.keys(parameters.toJsonSchema().properties));
 
   let cwd = process.cwd();
   let state: string | undefined;
@@ -190,29 +309,40 @@ export default function sandboxExtension(pi: any) {
     return state;
   }
 
-  function cwdProblem(): string | undefined {
-    const dir = real(cwd);
+  // Why `dir`, a real path, cannot be the writable directory, if so.
+  function cwdProblem(dir: string): string | undefined {
     if (isBelow(real(HOME), dir)) return `${dir} holds the whole home`;
     // A command could swap the settings of the next one.
     if (state && isBelow(state, dir)) return `${dir} holds the sandbox's own files`;
     if (dir.split("/").includes(".git")) return `${dir} is inside a git directory`;
     if (isGlob(dir)) return `${dir} would be read as a pattern`;
-    const hit = fixed([...DENY_READ, ...DENY_WRITE]).find((path) => isBelow(dir, real(path)));
-    return hit && `${dir} is protected`;
+    // srt mounts the writable directory back over a hidden one that holds it.
+    if (fixed([...DENY_READ, ...DENY_WRITE]).some((path) => isBelow(dir, real(path)))) return `${dir} is protected`;
+    const above = ancestors(dir);
+    if (above.some((path) => PROTECTED.some((glob) => glob.match(path)))) return `${dir} is protected`;
+    for (const name of [".omp", ".git"]) {
+      // srt protects what a link points at, not the link.
+      if (isLink(join(dir, name))) return `${join(dir, name)} is a symbolic link`;
+    }
+    // Hiding a .git that is not there takes git away from the repository.
+    if (isAbsent(join(dir, ".git")) && above.slice(1).some((path) => !isAbsent(join(path, ".git")))) {
+      return `${dir} is below the top of its repository`;
+    }
+    return undefined;
   }
 
-  function launch(command: string, globs: readonly string[]): string {
+  // The command line that runs `command` in the sandbox, its settings file, and
+  // the sockets it hides.
+  function launch(dir: string, command: string, hidden: readonly string[]): { line: string; file: string; sockets: string[] } {
     for (const path of [NODE, SRT, BWRAP, SOCAT, RIPGREP, FD]) {
       if (!path || !existsSync(path)) throw new Error(`sandbox: ${path || "bwrap, socat, rg or fd"} is missing`);
     }
-    const why = cwdProblem();
-    if (why) throw new Error(`sandbox: ${why}`);
-    const dir = real(cwd);
     const base = stateDir();
+    const sockets = socketPaths();
     const config = {
       network: { allowedDomains: ALLOWED_DOMAINS, deniedDomains: [], allowAllUnixSockets: true },
       filesystem: {
-        denyRead: [...fixed(DENY_READ), ...globs, ...socketPaths()],
+        denyRead: [...fixed(DENY_READ), ...hidden, ...sockets].map(literal),
         allowRead: [],
         allowWrite: [dir, join(base, "tmp"), ...ALLOW_WRITE.map(expand)],
         // What the working directory hands to a program outside the sandbox:
@@ -229,38 +359,42 @@ export default function sandboxExtension(pi: any) {
     writeFileSync(file, JSON.stringify(config), { mode: 0o600 });
     const unset = LAUNCHER_UNSET.flatMap((name) => ["-u", name]);
     const argv = ["/usr/bin/env", ...unset, `CLAUDE_CODE_TMPDIR=${join(base, "tmp")}`, NODE, SRT, "-s", file, "-c", command];
-    return argv.map(quote).join(" ");
+    return { line: argv.map(quote).join(" "), file, sockets };
   }
 
   // Why commands cannot be sandboxed here, if so. A sandbox that fails to
   // start is found out once, by starting one.
-  function unavailable(): string | undefined {
+  function unavailable(dir: string): string | undefined {
     if (!checked) {
       checked = true;
       try {
         if (process.platform !== "linux") throw new Error("sandbox: Linux only");
-        const before = cwd;
-        cwd = join(stateDir(), "tmp");
-        try {
-          const run = Bun.spawnSync(["/bin/sh", "-c", launch("true", [])], { cwd, stdin: "ignore", timeout: 15_000 });
-          if (run.exitCode !== 0) throw new Error(`sandbox: ${run.stderr.toString().trim().slice(0, 300) || "does not start"}`);
-        } finally {
-          cwd = before;
-        }
+        const tmp = join(stateDir(), "tmp");
+        const start = () => {
+          const { line, sockets } = launch(tmp, "true", []);
+          const run = Bun.spawnSync(["/bin/sh", "-c", line], { cwd: tmp, stdin: "ignore", timeout: 15_000 });
+          return { run, again: run.exitCode !== 0 && lostSocket(run.stderr.toString(), sockets) };
+        };
+        let { run, again } = start();
+        for (let tries = 1; again && tries < SOCKET_TRIES; tries++) ({ run, again } = start());
+        if (run.exitCode !== 0) throw new Error(`sandbox: ${run.stderr.toString().trim().slice(0, 300) || "does not start"}`);
       } catch (error) {
         problem = error instanceof Error ? error.message : String(error);
       }
     }
-    return problem ?? cwdProblem();
+    return problem ?? cwdProblem(dir);
   }
 
   const ask = (reason: string) => ({ tier: "exec", override: true, policy: "prompt", reason });
 
-  function decide(params: any, ctx?: unknown, query?: unknown): Decision {
+  function decide(params: any, dir: string, ctx?: unknown, query?: unknown): Decision {
     const command = typeof params?.command === "string" ? params.command : "";
     const native = builtin.approval(params, ctx, query);
+    if (native.policy && native.policy !== "allow") return { kind: "native", approval: native };
+    const unknown = Object.keys(params ?? {}).filter((key) => params[key] !== undefined && !INPUTS.has(key));
+    if (unknown.length > 0) return { kind: "native", approval: ask(`Unknown input to bash: ${unknown.join(", ")}`) };
     if (native.policy) return { kind: "native", approval: native };
-    if (unavailable()) return { kind: "unavailable", approval: params?.unsandboxed ? ask("Runs outside the sandbox") : native };
+    if (unavailable(dir)) return { kind: "unavailable", approval: params?.unsandboxed ? ask("Runs outside the sandbox") : native };
     // A critical command: omp only asks for it outside yolo.
     if (native !== "exec") return { kind: "native", approval: { ...native, policy: "prompt" } };
     if (params.unsandboxed) return { kind: "native", approval: ask("Runs outside the sandbox") };
@@ -276,7 +410,7 @@ export default function sandboxExtension(pi: any) {
   pi.on("tool_call", refresh);
   pi.on("session_start", (event: unknown, ctx: any) => {
     refresh(event, ctx);
-    const why = unavailable();
+    const why = unavailable(real(cwd));
     if (ctx?.hasUI) ctx.ui.setStatus("sandbox", why ? `bash is not sandboxed: ${why.replace(/^sandbox: /, "")}` : undefined);
   });
   const cleanup = () => {
@@ -290,13 +424,13 @@ export default function sandboxExtension(pi: any) {
     name: "bash",
     label: builtin.label,
     description: `${DESCRIPTION}${builtin.description}`,
-    parameters: ALLOW_UNSANDBOXED ? builtin.parameters.merge({ "unsandboxed?": "boolean" }) : builtin.parameters,
+    parameters,
     strict: builtin.strict,
     readsSkillUris: builtin.readsSkillUris,
     formatApprovalDetails: builtin.formatApprovalDetails,
     approval(params: any, ctx?: unknown, query?: unknown) {
       try {
-        const decision = decide(params, ctx, query);
+        const decision = decide(params, real(cwd), ctx, query);
         if (approved.size > 1000) approved.clear();
         approved.set(JSON.stringify(params), decision.kind);
         return decision.approval;
@@ -304,23 +438,52 @@ export default function sandboxExtension(pi: any) {
         return ask(`The sandbox could not judge this command: ${error}`);
       }
     },
-    async execute(_id: string, params: any, _signal: unknown, _onUpdate: unknown, ctx: any) {
+    async execute(_id: string, params: any, signal: AbortSignal | undefined, _onUpdate: unknown, ctx: any) {
       if (!ctx?.invokeTool) throw new Error("sandbox: omp's own bash is not available");
       if (typeof ctx.cwd === "string" && ctx.cwd) cwd = ctx.cwd;
+      // Once: another call can change it while this one waits.
+      const dir = real(cwd);
       const { unsandboxed: _unsandboxed, ...rest } = params;
       const known = approved.get(JSON.stringify(params));
-      const kind = known ?? decide(params).kind;
+      const kind = known ?? decide(params, dir).kind;
       // No approval on record, as omp changed the command since. It was perhaps
       // approved as sandboxed, so a cwd without a sandbox stops it.
-      if (!known && kind === "unavailable" && !problem) throw new Error(`sandbox: ${cwdProblem()}`);
+      if (!known && kind === "unavailable" && !problem) throw new Error(`sandbox: ${cwdProblem(dir)}`);
       if (kind !== "sandbox") return ctx.invokeTool(rest);
-      const why = cwdProblem();
-      if (why) throw new Error(`sandbox: ${why}`);
-      // Below the home once per session, below the cwd for every command.
-      homeGlobs ??= expandGlobs(DENY_READ.map(whole).filter(isGlob));
-      const below = DENY_READ_BELOW_CWD.map((path) => path.replace(/\/\*\*$/, ""));
-      const hidden = await Promise.all([homeGlobs, matches(real(cwd), `{${below.join(",")}}`)]);
-      return ctx.invokeTool({ ...rest, command: launch(rest.command, hidden.flat()) });
+      const endTurn = await takeTurn(dir, signal);
+      let file: string | undefined;
+      try {
+        const why = cwdProblem(dir);
+        if (why) throw new Error(`sandbox: ${why}`);
+        // Below the home once per session; below the cwd, and in worktrees,
+        // which come and go, for every command.
+        homeGlobs ??= expandGlobs(HOME_GLOBS.filter((pattern) => !isWorktree(pattern))).catch((error) => {
+          homeGlobs = undefined;
+          throw error;
+        });
+        const found = await Promise.all([
+          homeGlobs,
+          expandGlobs(HOME_GLOBS.filter(isWorktree), signal),
+          matches(dir, `{${BELOW_CWD.join(",")}}`, signal),
+        ]);
+        signal?.throwIfAborted();
+        const hidden = found.flat();
+        if (hidden.some((path) => isBelow(dir, real(path)))) throw new Error(`sandbox: ${dir} is protected`);
+        for (let tries = 1; ; tries++) {
+          const wrapped = launch(dir, rest.command, hidden);
+          file = wrapped.file;
+          const again = (output: string) => tries < SOCKET_TRIES && lostSocket(output, wrapped.sockets);
+          try {
+            const result = await ctx.invokeTool({ ...rest, command: wrapped.line });
+            if (!again((result?.content ?? []).map((part: any) => part.text ?? "").join("\n"))) return result;
+          } catch (error) {
+            if (!again(String(error))) throw error;
+          }
+        }
+      } finally {
+        if (file) void ended(file).then(endTurn);
+        else endTurn();
+      }
     },
   });
 }
