@@ -1,0 +1,326 @@
+{{- /*
+  oh-my-pi bash sandbox: runs bash commands in bubblewrap through Anthropic's
+  sandbox-runtime (srt), with the folders, network hosts and excluded commands
+  of Claude's settings.json.tmpl, so sandboxed commands need no prompt.
+
+  How it stays safe:
+  - It re-registers `bash` and asks omp's own BashTool for the approval of the
+    original command first. A deny, a prompt or an allow of bash.patterns
+    stands; only a command with no rule, which will run sandboxed, is lowered
+    from the exec to the write tier. tools.approvalMode must stay `write`: in
+    it, whatever is not sandboxed still asks.
+  - A call approved as sandboxed runs sandboxed or not at all.
+  - guard.ts and rtk.ts work on the same tool_call event as before; approval
+    and execution both see the command they leave.
+
+  Known limits:
+  - AppArmor's bwrap-userns-restrict profile breaks srt's seccomp step, which
+    blocks unix sockets. It is off (allowAllUnixSockets); /run is hidden
+    instead, with every socket path bound when the command starts. A socket
+    created later, outside /run, can be reached.
+  - Only bash is sandboxed. omp's own shell state (cd, exports) does not carry
+    over between sandboxed commands, and its URL paths need a prompt.
+  - Commands inherit omp's environment, tokens in it included. The network
+    allowlist is what keeps those in.
+  - A repository a command creates below the working directory has hooks and
+    config it wrote itself; git run in there later is not sandboxed.
+  - Subagents run in yolo: what is excluded from the sandbox runs there
+    unasked, and what has to ask is refused.
+*/ -}}
+{{- $claude := includeTemplate "private_dot_claude/settings.json.tmpl" . | fromJson -}}
+{{- $home := .chezmoi.homeDir -}}
+{{- $sandbox := $claude.sandbox -}}
+{{- /*
+  Claude adds its Read and Edit deny rules to the sandbox lists. A rule for
+  the whole disk (`//`) is left out, as Claude's own sandbox does; one that
+  starts with a double star, or has no directory, means below the cwd.
+*/ -}}
+{{- $read := $sandbox.filesystem.denyRead -}}
+{{- $write := $sandbox.filesystem.denyWrite -}}
+{{- $below := list -}}
+{{- range $claude.permissions.deny -}}
+{{-   $target := . | regexFind "\\(.*\\)$" | trimPrefix "(" | trimSuffix ")" -}}
+{{-   if hasPrefix "Read(//" . -}}
+{{-   else if hasPrefix "Read(~/" . -}}
+{{-     $read = append $read $target -}}
+{{-   else if hasPrefix "Read(" . -}}
+{{-     $below = append $below $target -}}
+{{-   else if hasPrefix "Edit(~/" . -}}
+{{-     $write = append $write $target -}}
+{{-   end -}}
+{{- end -}}
+{{- range (includeTemplate "antigravity/login-stores.yaml" . | fromYaml).stores -}}
+{{-   $read = append $read (printf "~/%s" .) -}}
+{{- end -}}
+{{- /* omp's own logins, X11, and the services behind the sockets in /run. */ -}}
+{{- $read = concat $read (list "~/.omp/agent/agent.db" "~/.omp/agent/agent.db-wal" "/run" "/tmp/.X11-unix") -}}
+{{- /* What runs outside the sandbox: omp's settings and extensions, and srt. The rest is what srt makes writable by itself. */ -}}
+{{- $write = concat $write (list "~/.omp" "~/.local/share/mise" "/tmp/claude" "~/.npm/_logs" "~/.claude/debug") -}}
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const HOME = {{ $home | toJson }};
+const ENABLED = {{ and $sandbox.enabled $sandbox.autoAllowBashIfSandboxed | toJson }};
+const ALLOW_UNSANDBOXED = {{ $sandbox.allowUnsandboxedCommands | toJson }};
+const EXCLUDED: readonly string[] = {{ $sandbox.excludedCommands | toJson }};
+const ALLOWED_DOMAINS: readonly string[] = {{ $sandbox.network.allowedDomains | toJson }};
+const ALLOW_WRITE: readonly string[] = {{ $sandbox.filesystem.allowWrite | toJson }};
+const DENY_WRITE: readonly string[] = {{ $write | uniq | toJson }};
+const DENY_READ: readonly string[] = {{ $read | uniq | toJson }};
+const DENY_READ_BELOW_CWD: readonly string[] = {{ $below | uniq | toJson }};
+
+const BWRAP = {{ lookPath "bwrap" | toJson }};
+const SOCAT = {{ lookPath "socat" | toJson }};
+const RIPGREP = {{ lookPath "rg" | toJson }};
+const FD = {{ lookPath "fd" | toJson }};
+const NODE_ROOT = `${HOME}/.local/share/mise/installs/node/latest`;
+const NODE = `${NODE_ROOT}/bin/node`;
+const SRT = `${NODE_ROOT}/lib/node_modules/@anthropic-ai/sandbox-runtime/dist/cli.js`;
+
+// Variables that load code into the launcher, which runs outside the sandbox.
+const LAUNCHER_UNSET = ["NODE_OPTIONS", "NODE_PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "BASH_ENV", "ENV"];
+// omp's own URL paths (skill://, local://) exist only in its embedded shell.
+const OMP_URL = /(?<![\w.+-])(?!(?:https?|ftp|file|git|ssh|wss?|postgres(?:ql)?|mysql|redis|mongodb|s3|gs):)[a-z][a-z-]+:\/\//;
+
+const DESCRIPTION = `Commands run in a sandbox and need no approval, pipes and loops included.
+- Writable: the session cwd except its .git, and $TMPDIR. Run git that changes the repository on a line of its own. Network: package registries only. Credential paths look empty or missing.
+- cd, exports and functions do not carry over to the next call; the in-process builtins below are the programs on PATH instead.
+- ${EXCLUDED.map((p) => p.replace(/ \*$/, "")).join(", ")}: outside the sandbox when the line holds nothing else.
+{{- if $sandbox.allowUnsandboxedCommands }}
+- Set \`unsandboxed: true\` only after a command failed because of the sandbox; the user is asked first.
+{{- end }}
+`;
+
+type Decision = { kind: "sandbox" | "native" | "unavailable"; approval: unknown };
+
+const expand = (path: string): string => (path.startsWith("~/") ? `${HOME}/${path.slice(2)}` : path);
+const isGlob = (path: string): boolean => /[*?[\]]/.test(path);
+const isBelow = (path: string, dir: string): boolean => path === dir || path.startsWith(dir === "/" ? "/" : `${dir}/`);
+const quote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
+
+function real(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+// `dir/**` is the directory itself; nothing else in the lists is rewritten.
+const whole = (path: string): string => expand(path).replace(/\/\*\*$/, "");
+const fixed = (paths: readonly string[]): string[] => paths.map(whole).filter((path) => !isGlob(path));
+
+// What `pattern` matches below `root`. srt can expand a glob too, but takes
+// up to 2 seconds for each. fd skips directories it may not read; any other
+// failure throws, so the command does not run with a secret left visible.
+async function matches(root: string, pattern: string): Promise<string[]> {
+  if (!existsSync(root)) return [];
+  const proc = Bun.spawn([FD, "--unrestricted", "--absolute-path", "--print0", "--glob", "--full-path", `${root}/${pattern}`, root], {
+    cwd: "/",
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 30_000,
+  });
+  const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+  if ((await proc.exited) !== 0) throw new Error(`sandbox: cannot look up ${pattern} in ${root}: ${err.trim().slice(0, 300)}`);
+  // srt would read a hit with glob characters as a pattern: hide its parent.
+  const literal = (path: string) => {
+    const parts = path.split("/");
+    const at = parts.findIndex(isGlob);
+    return (at < 0 ? parts : parts.slice(0, at)).join("/");
+  };
+  return out.split("\0").filter(Boolean).map((path) => literal(path.replace(/\/$/, "")));
+}
+
+async function expandGlobs(patterns: readonly string[]): Promise<string[]> {
+  const found = await Promise.all(
+    patterns.map((pattern) => {
+      const parts = pattern.split("/");
+      const first = parts.findIndex(isGlob);
+      return matches(parts.slice(0, first).join("/"), parts.slice(first).join("/"));
+    }),
+  );
+  return found.flat();
+}
+
+// Bound socket paths of this machine. Without srt's seccomp step a visible
+// socket can be connected to, and the service behind it is not sandboxed.
+function socketPaths(): string[] {
+  const paths = new Set<string>();
+  for (const line of readFileSync("/proc/net/unix", "utf8").split("\n")) {
+    const at = line.indexOf(" /");
+    if (at < 0) continue;
+    const path = line.slice(at + 1);
+    if (!isBelow(path, "/run") && !isBelow(path, "/var/run") && existsSync(path)) paths.add(path);
+  }
+  return [...paths];
+}
+
+export default function sandboxExtension(pi: any) {
+  if (!ENABLED) return;
+  const { BashTool, Settings, settings } = pi.pi;
+  // omp's approval, schema and description, detached from a session: only
+  // `settings` decides an approval.
+  const builtin = new BashTool({ settings, hasUI: true, cwd: process.cwd() });
+  const excluded = new BashTool({
+    settings: Settings.isolated({
+      bash: { patterns: EXCLUDED.map((match) => ({ match, approval: "allow" })), allowCompoundCommands: true },
+    }),
+    hasUI: false,
+    cwd: process.cwd(),
+  });
+
+  let cwd = process.cwd();
+  let state: string | undefined;
+  let problem: string | undefined;
+  let checked = false;
+  let count = 0;
+  let homeGlobs: Promise<string[]> | undefined;
+  // How each call was approved, so that it runs the same way.
+  const approved = new Map<string, Decision["kind"]>();
+
+  function stateDir(): string {
+    if (!state) {
+      state = mkdtempSync(join(real(tmpdir()), "omp-sandbox-"));
+      mkdirSync(join(state, "tmp"));
+      mkdirSync(join(state, "settings"));
+    }
+    return state;
+  }
+
+  function cwdProblem(): string | undefined {
+    const dir = real(cwd);
+    if (isBelow(real(HOME), dir)) return `${dir} holds the whole home`;
+    // A command could swap the settings of the next one.
+    if (state && isBelow(state, dir)) return `${dir} holds the sandbox's own files`;
+    if (dir.split("/").includes(".git")) return `${dir} is inside a git directory`;
+    if (isGlob(dir)) return `${dir} would be read as a pattern`;
+    const hit = fixed([...DENY_READ, ...DENY_WRITE]).find((path) => isBelow(dir, real(path)));
+    return hit && `${dir} is protected`;
+  }
+
+  function launch(command: string, globs: readonly string[]): string {
+    for (const path of [NODE, SRT, BWRAP, SOCAT, RIPGREP, FD]) {
+      if (!path || !existsSync(path)) throw new Error(`sandbox: ${path || "bwrap, socat, rg or fd"} is missing`);
+    }
+    const why = cwdProblem();
+    if (why) throw new Error(`sandbox: ${why}`);
+    const dir = real(cwd);
+    const base = stateDir();
+    const config = {
+      network: { allowedDomains: ALLOWED_DOMAINS, deniedDomains: [], allowAllUnixSockets: true },
+      filesystem: {
+        denyRead: [...fixed(DENY_READ), ...globs, ...socketPaths()],
+        allowRead: [],
+        allowWrite: [dir, join(base, "tmp"), ...ALLOW_WRITE.map(expand)],
+        // What the working directory hands to a program outside the sandbox:
+        // omp loads extensions from .omp, and git, an excluded command, runs
+        // the hooks and config of .git, also after it was moved or replaced.
+        // This covers the patterns in denyWrite, which srt cannot take.
+        denyWrite: [...fixed(DENY_WRITE), join(dir, ".omp"), join(dir, ".git"), join(base, "settings")],
+      },
+      bwrapPath: BWRAP,
+      socatPath: SOCAT,
+      ripgrep: { command: RIPGREP },
+    };
+    const file = join(base, "settings", `${count++}.json`);
+    writeFileSync(file, JSON.stringify(config), { mode: 0o600 });
+    const unset = LAUNCHER_UNSET.flatMap((name) => ["-u", name]);
+    const argv = ["/usr/bin/env", ...unset, `CLAUDE_CODE_TMPDIR=${join(base, "tmp")}`, NODE, SRT, "-s", file, "-c", command];
+    return argv.map(quote).join(" ");
+  }
+
+  // Why commands cannot be sandboxed here, if so. A sandbox that fails to
+  // start is found out once, by starting one.
+  function unavailable(): string | undefined {
+    if (!checked) {
+      checked = true;
+      try {
+        if (process.platform !== "linux") throw new Error("sandbox: Linux only");
+        const before = cwd;
+        cwd = join(stateDir(), "tmp");
+        try {
+          const run = Bun.spawnSync(["/bin/sh", "-c", launch("true", [])], { cwd, stdin: "ignore", timeout: 15_000 });
+          if (run.exitCode !== 0) throw new Error(`sandbox: ${run.stderr.toString().trim().slice(0, 300) || "does not start"}`);
+        } finally {
+          cwd = before;
+        }
+      } catch (error) {
+        problem = error instanceof Error ? error.message : String(error);
+      }
+    }
+    return problem ?? cwdProblem();
+  }
+
+  const ask = (reason: string) => ({ tier: "exec", override: true, policy: "prompt", reason });
+
+  function decide(params: any, ctx?: unknown, query?: unknown): Decision {
+    const command = typeof params?.command === "string" ? params.command : "";
+    const native = builtin.approval(params, ctx, query);
+    if (native.policy) return { kind: "native", approval: native };
+    if (unavailable()) return { kind: "unavailable", approval: params?.unsandboxed ? ask("Runs outside the sandbox") : native };
+    // A critical command: omp only asks for it outside yolo.
+    if (native !== "exec") return { kind: "native", approval: { ...native, policy: "prompt" } };
+    if (params.unsandboxed) return { kind: "native", approval: ask("Runs outside the sandbox") };
+    if (params.pty || params.name?.trim()) return { kind: "native", approval: ask("A terminal or service runs outside the sandbox") };
+    if (OMP_URL.test(command)) return { kind: "native", approval: ask("omp's URL paths work only outside the sandbox") };
+    if (excluded.approval({ command })?.policy === "allow") return { kind: "native", approval: native };
+    return { kind: "sandbox", approval: "write" };
+  }
+
+  const refresh = (_event: unknown, ctx: any) => {
+    if (typeof ctx?.cwd === "string" && ctx.cwd) cwd = ctx.cwd;
+  };
+  pi.on("tool_call", refresh);
+  pi.on("session_start", (event: unknown, ctx: any) => {
+    refresh(event, ctx);
+    const why = unavailable();
+    if (ctx?.hasUI) ctx.ui.setStatus("sandbox", why ? `bash is not sandboxed: ${why.replace(/^sandbox: /, "")}` : undefined);
+  });
+  const cleanup = () => {
+    if (state) rmSync(state, { recursive: true, force: true });
+    state = undefined;
+  };
+  pi.on("session_shutdown", cleanup);
+  process.once("exit", cleanup);
+
+  pi.registerTool({
+    name: "bash",
+    label: builtin.label,
+    description: `${DESCRIPTION}${builtin.description}`,
+    parameters: ALLOW_UNSANDBOXED ? builtin.parameters.merge({ "unsandboxed?": "boolean" }) : builtin.parameters,
+    strict: builtin.strict,
+    readsSkillUris: builtin.readsSkillUris,
+    formatApprovalDetails: builtin.formatApprovalDetails,
+    approval(params: any, ctx?: unknown, query?: unknown) {
+      try {
+        const decision = decide(params, ctx, query);
+        if (approved.size > 1000) approved.clear();
+        approved.set(JSON.stringify(params), decision.kind);
+        return decision.approval;
+      } catch (error) {
+        return ask(`The sandbox could not judge this command: ${error}`);
+      }
+    },
+    async execute(_id: string, params: any, _signal: unknown, _onUpdate: unknown, ctx: any) {
+      if (!ctx?.invokeTool) throw new Error("sandbox: omp's own bash is not available");
+      if (typeof ctx.cwd === "string" && ctx.cwd) cwd = ctx.cwd;
+      const { unsandboxed: _unsandboxed, ...rest } = params;
+      const known = approved.get(JSON.stringify(params));
+      const kind = known ?? decide(params).kind;
+      // No approval on record, as omp changed the command since. It was perhaps
+      // approved as sandboxed, so a cwd without a sandbox stops it.
+      if (!known && kind === "unavailable" && !problem) throw new Error(`sandbox: ${cwdProblem()}`);
+      if (kind !== "sandbox") return ctx.invokeTool(rest);
+      const why = cwdProblem();
+      if (why) throw new Error(`sandbox: ${why}`);
+      // Below the home once per session, below the cwd for every command.
+      homeGlobs ??= expandGlobs(DENY_READ.map(whole).filter(isGlob));
+      const below = DENY_READ_BELOW_CWD.map((path) => path.replace(/\/\*\*$/, ""));
+      const hidden = await Promise.all([homeGlobs, matches(real(cwd), `{${below.join(",")}}`)]);
+      return ctx.invokeTool({ ...rest, command: launch(rest.command, hidden.flat()) });
+    },
+  });
+}
