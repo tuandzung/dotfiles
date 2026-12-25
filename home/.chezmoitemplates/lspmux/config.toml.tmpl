@@ -1,0 +1,19 @@
+{{- /* lspmux reads this from ~/Library/Application Support on macOS and from
+  ~/.config elsewhere; both files include this one. */ -}}
+# The one lspmux server that lsp-share (~/.local/bin/lsp-share) starts and shares
+# between neovim and omp.
+
+# lspmux runs whatever program a client names. Its default, a loopback TCP port,
+# would let every local user run commands as this one: listen on a socket in a
+# directory only this user can enter. lsp-share checks this path before it
+# starts the server, and does not share when it differs.
+listen = "{{ .chezmoi.homeDir }}/.local/state/lsp-share/lspmux.sock"
+connect = "{{ .chezmoi.homeDir }}/.local/state/lsp-share/lspmux.sock"
+
+# Clients share a language server only when the environment they pass is the
+# same too. The PATH of neovim and of omp differ, so pass nothing: a language
+# server gets the environment of the lspmux server.
+pass_environment = []
+
+# Seconds a language server without a client is kept.
+instance_timeout = 300

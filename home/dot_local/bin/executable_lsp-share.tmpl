@@ -1,0 +1,14 @@
+#!{{ .bash }}
+# @file lsp-share
+# @brief Run a language server that neovim and omp share
+# @description `lsp-share <server> [args...]` stands in for the language server
+# itself: editors and agents that name the same server, arguments and
+# workspace talk to one process. A link to this script under another name runs
+# the server of that name. The logic lives in `scripts/lib/lsp_share.sh`,
+# shared with the bats tests.
+. "{{ .chezmoi.sourceDir }}/../scripts/lib/dybatpho/init.sh" --modules lock
+dybatpho::register_common_handlers
+. "{{ .chezmoi.sourceDir }}/../scripts/lib/mcp_share.sh"
+. "{{ .chezmoi.sourceDir }}/../scripts/lib/lsp_share.sh"
+
+lsp_share::main "$0" "$@"

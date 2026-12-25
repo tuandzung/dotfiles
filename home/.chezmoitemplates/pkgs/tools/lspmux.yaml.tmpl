@@ -1,0 +1,20 @@
+{{- if ne .osid "android" }}
+# Shares one language server between neovim and omp, through lsp-share.
+# Built from this commit with a patch: the patch file says what it fixes and
+# when to drop it.
+name: lspmux
+method: shell
+dependencies:
+  - rust
+content: |-
+  dybatpho::is command git || dybatpho::die "lspmux is built from source here, and git is missing"
+  # Not below /tmp: cargo reads .cargo/config.toml from every parent directory.
+  mkdir -p "${HOME}/.cache"
+  dybatpho::create_temp_dir lspmux_src "lspmux" "${HOME}/.cache"
+  git clone https://codeberg.org/p2502/lspmux.git "${lspmux_src}"
+  git -C "${lspmux_src}" checkout --detach 18861f9d59e74ece8d867772cf07fa302c2dae98
+  git -C "${lspmux_src}" apply - << 'PATCH'
+  {{- include ".chezmoitemplates/lspmux/didopen.patch" | trimSuffix "\n" | nindent 2 }}
+  PATCH
+  cargo install --locked --force --path "${lspmux_src}"
+{{- end }}

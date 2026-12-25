@@ -1,0 +1,33 @@
+lspmux sends only the first didOpen of a file to the language server and drops
+the one of every later client. The server then never publishes diagnostics for
+that client: the first write omp makes to a file open in neovim reported none.
+Hand the later client's text over as a full didChange instead, which makes the
+server publish again. While neovim has unsaved edits, omp opening the file
+makes the shared server see omp's text until neovim's next edit.
+
+Drop this patch once an lspmux release forwards a repeated didOpen itself, and
+install that release from crates.io.
+
+--- a/src/instance.rs
++++ b/src/instance.rs
+@@ -347,2 +347,20 @@
+             debug!(?notif, "first client opened file");
++            let _ = self.send_message(notif.into()).await;
++        } else {
++            // The server already has the document, but maybe not this text:
++            // hand it over as a full change, which also makes it republish
++            // diagnostics for the client that just opened the file.
++            let doc = params.text_document;
++            let params = lsp::DidChangeTextDocumentParams {
++                text_document: lsp::VersionedTextDocumentIdentifier {
++                    uri: doc.uri,
++                    version: Some(doc.version),
++                },
++                content_changes: vec![lsp::TextDocumentContentChangeEvent { text: doc.text }],
++            };
++            let notif = Notification {
++                jsonrpc: Version,
++                method: "textDocument/didChange".into(),
++                params: serde_json::to_value(params).unwrap(),
++            };
+             let _ = self.send_message(notif.into()).await;

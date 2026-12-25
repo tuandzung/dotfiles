@@ -182,7 +182,12 @@ listen() {
   python3 -c 'import socket,sys,time
 s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(); time.sleep(60)' "$1" 3>&- &
   pid=$!
-  until [[ -S "$1" ]]; do sleep 0.1; done
+  local i
+  for ((i = 0; i < 100; i++)); do
+    [[ ! -S "$1" ]] || return 0
+    sleep 0.1
+  done
+  return 1
 }
 
 need_sandbox() {
@@ -318,6 +323,36 @@ need_sandbox() {
   [ "$(field .approval)" = "write" ]
   [ "$(field .result.stdout)" = "" ]
   [ "$(field .result.exit)" != "0" ]
+}
+
+@test "the lspmux socket cannot be reached, even when it is created after the command starts" {
+  need_sandbox
+  command -v python3 > /dev/null || skip "python3 is not installed"
+  local sock="${FAKE_HOME}/.local/state/lsp-share/lspmux.sock" waiter
+  # The directory is there once the command runs: the extension creates it.
+  (
+    for ((i = 0; i < 100; i++)); do
+      [[ ! -e "${PROJECT}/started" ]] || break
+      sleep 0.1
+    done
+    listen "${sock}" || exit 1
+    echo "${pid}" > "${BASE}/listener"
+    touch "${PROJECT}/listening"
+  ) 3>&- &
+  waiter=$!
+  one "touch started; python3 -c 'import os, socket, time
+for _ in range(200):
+    up = os.path.exists(\"listening\")
+    try:
+        socket.socket(socket.AF_UNIX).connect(\"${sock}\"); print(\"CONNECTED\"); break
+    except OSError: pass
+    if up: print(\"refused\"); break
+    time.sleep(0.1)'"
+  wait "${waiter}"
+  kill "$(< "${BASE}/listener")"
+  [ "$(field .approval)" = "write" ]
+  [ "$(field .result.exit)" = "0" ]
+  [ "$(field .result.stdout)" = "refused" ]
 }
 
 @test "writes reach the working directory and a private temp directory only" {

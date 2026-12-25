@@ -1,9 +1,10 @@
 # @file mcp_share.sh
-# @brief Share one MCP backend process between every agent session
-# @description Every agent session starts its own MCP servers. For a server
-# that is heavy and keeps no per-session state, the stdio launcher an agent
-# registers can instead make sure one shared backend runs on this machine,
-# starting it in the background when no session has yet, and answer from it.
+# @brief Share one backend process between every session that needs it
+# @description Every agent session starts its own MCP servers, and every agent
+# and editor its own language servers. For a server that can serve them all,
+# the stdio launcher they start (laya-mcp, lsp-share) can instead make sure one
+# shared backend runs on this machine, starting it in the background when no
+# session has yet, and answer from it.
 # The backend outlives the session that started it and needs no service
 # manager, so the same launcher works under systemd, OpenRC and macOS.
 # Sourced (not executed); the caller sources dybatpho with the `lock` module

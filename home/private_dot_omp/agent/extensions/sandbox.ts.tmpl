@@ -18,7 +18,9 @@
     blocks unix sockets. It is off (allowAllUnixSockets); /run is hidden
     instead, with every socket path bound when the command starts. A socket
     created later, outside /run, can be reached, and so can one bound by a
-    relative path, as the kernel does not say where that is.
+    relative path, as the kernel does not say where that is. lspmux runs any
+    program for whoever reaches its socket, and can start at any time, so the
+    directory of that socket is hidden like /run.
   - Only bash is sandboxed. omp's own shell state (cd, exports) does not carry
     over between sandboxed commands, and its URL paths need a prompt.
   - Commands inherit omp's environment, tokens in it included. The network
@@ -70,8 +72,9 @@
 {{- range (includeTemplate "antigravity/login-stores.yaml" . | fromYaml).stores -}}
 {{-   $read = append $read (printf "~/%s" .) -}}
 {{- end -}}
-{{- /* omp's own logins, X11, and the services behind the sockets in /run. */ -}}
-{{- $read = concat $read (list "~/.omp/agent/agent.db" "~/.omp/agent/agent.db-wal" "/run" "/tmp/.X11-unix") -}}
+{{- /* omp's own logins, X11, and the services behind the sockets in /run and of lsp-share. */ -}}
+{{- $lspShare := "~/.local/state/lsp-share" -}}
+{{- $read = concat $read (list "~/.omp/agent/agent.db" "~/.omp/agent/agent.db-wal" "/run" "/tmp/.X11-unix" $lspShare) -}}
 {{- /* What runs outside the sandbox: omp's settings and extensions, and srt. The rest is what srt makes writable by itself. */ -}}
 {{- $write = concat $write (list "~/.omp" "~/.local/share/mise" "/tmp/claude" "~/.npm/_logs" "~/.claude/debug") -}}
 import {
@@ -96,6 +99,7 @@ const ALLOWED_DOMAINS: readonly string[] = {{ $sandbox.network.allowedDomains | 
 const ALLOW_WRITE: readonly string[] = {{ $sandbox.filesystem.allowWrite | toJson }};
 const DENY_WRITE: readonly string[] = {{ $write | uniq | toJson }};
 const DENY_READ: readonly string[] = {{ $read | uniq | toJson }};
+const LSP_SHARE = `${HOME}/{{ $lspShare | trimPrefix "~/" }}`;
 const DENY_READ_BELOW_CWD: readonly string[] = {{ $below | uniq | toJson }};
 
 const BWRAP = {{ lookPath "bwrap" | toJson }};
@@ -289,7 +293,7 @@ function socketPaths(): string[] {
     const at = line.indexOf(" /");
     if (at < 0) continue;
     const path = line.slice(at + 1);
-    if (isBelow(path, "/run") || isBelow(path, "/var/run") || isOwnSocket(path)) continue;
+    if (["/run", "/var/run", LSP_SHARE].some((dir) => isBelow(path, dir)) || isOwnSocket(path)) continue;
     if (existsSync(path)) paths.add(path);
   }
   return [...paths];
@@ -361,6 +365,8 @@ export default function sandboxExtension(pi: any) {
       if (!path || !existsSync(path)) throw new Error(`sandbox: ${path || "bwrap, socat, rg or fd"} is missing`);
     }
     const base = stateDir();
+    // srt skips a denied path that is not there, and lspmux may start later.
+    mkdirSync(LSP_SHARE, { recursive: true, mode: 0o700 });
     const config = {
       network: { allowedDomains: ALLOWED_DOMAINS, deniedDomains: [], allowAllUnixSockets: true },
       filesystem: {
