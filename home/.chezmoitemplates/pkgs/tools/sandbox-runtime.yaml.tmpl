@@ -1,0 +1,12 @@
+{{- /*
+  Anthropic's sandbox-runtime (srt): omp's sandbox extension runs bash commands
+  through it. Pinned, since it is a beta and runs outside the sandbox. npm puts
+  it below ~/.local/share/mise, which no sandboxed command can write, and
+  copies it there: a hard link into a package cache would be writable.
+  It needs bubblewrap, socat and ripgrep.
+*/ -}}
+name: srt
+method: shell
+dependencies:
+  - mise
+content: mise exec node -- npm install -g @anthropic-ai/sandbox-runtime@0.0.84
