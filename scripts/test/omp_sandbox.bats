@@ -106,7 +106,7 @@ export default async function (pi) {
       await emit("session_start", {}, ctx);
       out.status = status.sandbox ?? null;
       if (tool) {
-        if (!c.noApproval) out.approval = tool.approval(c.params, undefined, undefined);
+        if (!c.noApproval) out.approval = tool.approval(c.params, undefined, c.query);
         out.schema = Object.keys(tool.parameters.toJsonSchema().properties);
         if (c.breakAfterApproval) ctx.cwd = "/";
         const signal = c.abortAfter ? AbortSignal.timeout(c.abortAfter) : undefined;
@@ -464,7 +464,25 @@ need_sandbox() {
   [ "$(field .result.stdout)" = "" ]
 }
 
-@test "a socket that goes away while a command starts does not fail it" {
+@test "a command runs once, whatever it prints and whatever socket goes away" {
+  need_sandbox
+  command -v python3 > /dev/null || skip "python3 is not installed"
+  local sock="${FAKE_HOME}/outside/once.sock" ran="${PROJECT}/ran.txt" pid remover
+  listen "${sock}"
+  (
+    until [[ -s "${ran}" ]]; do sleep 0.1; done
+    rm "${sock}"
+  ) 3>&- &
+  remover=$!
+  one "echo run >> ran.txt; sleep 2; echo \"bwrap: Can't create file at ${sock}\"; exit 1"
+  wait "${remover}"
+  kill "${pid}"
+  [ "$(field .result.exit)" = "1" ]
+  [[ "$(field .result.stdout)" == *"${sock}"* ]]
+  [ "$(cat "${ran}")" = "run" ]
+}
+
+@test "a socket that goes away while a command starts is reported, and not at session start" {
   need_sandbox
   command -v python3 > /dev/null || skip "python3 is not installed"
   local sock="${FAKE_HOME}/outside/gone.sock" armed="${BASE}/armed" wrapper="${BASE}/late-bwrap" pid
@@ -474,20 +492,36 @@ need_sandbox() {
     "${armed}" "${armed}" "${sock}" "$(command -v bwrap)" > "${wrapper}"
   chmod +x "${wrapper}"
   sed "s#^const BWRAP = .*#const BWRAP = \"${wrapper}\";#" "${EXT}" > "${BASE}/late.ts"
-  # Once for the first command, once for the check at the start of a session.
   listen "${sock}"
   drive "$(jq -nc --arg a "${armed}" \
     '[{params: {command: "true"}}, {params: {command: "echo ran"}, run: true, setup: "touch \($a)"}]')" \
     "${BASE}/late.ts"
   kill "${pid}"
   [ ! -e "${armed}" ]
-  [ "$(jq -s -r '.[1].result.stdout' "${BASE}/out.jsonl")" = "ran" ]
+  [ "$(jq -s -r '.[1].result.stdout' "${BASE}/out.jsonl")" = "" ]
+  [ "$(jq -s '.[1].result.exit' "${BASE}/out.jsonl")" != "0" ]
+  [[ "$(jq -s -r '.[1].result.stderr' "${BASE}/out.jsonl")" == *"bwrap: "*"${sock}"* ]]
+  # The check at the start needs no socket hidden, and must not fail for one.
   listen "${sock}"
   touch "${armed}"
   one 'echo ran' '{}' "${BASE}/late.ts"
   kill "${pid}"
   [ ! -e "${armed}" ]
   [ "$(field .approval)" = "write" ]
+}
+
+@test "the sockets of the sandbox itself do not get in the way of another command" {
+  need_sandbox
+  mkdir -p "${FAKE_HOME}/one" "${FAKE_HOME}/two"
+  drive "$(jq -nc --arg h "${FAKE_HOME}" '[{parallel: [
+    {cwd: "\($h)/one", params: {command: "sleep 3"}, run: true},
+    {cwd: "\($h)/two", params: {command: "true"}, run: true, delay: 1500}]}]')"
+  local launcher_tmp
+  launcher_tmp="$(jq -s -r '.[0].invoked.command | capture("TMPDIR=(?<t>[^'"'"']*/run)").t' "${BASE}/out.jsonl")"
+  [[ "${launcher_tmp}" == */omp-sandbox-*/run ]]
+  jq -s -e --arg t "${launcher_tmp}/" '.[1].config.filesystem
+    | (.denyRead | all(.path | startswith($t) | not)) and (.allowWrite | all($t | startswith(. + "/") | not))' \
+    "${BASE}/out.jsonl"
 }
 
 @test "a working directory in or below a protected folder asks" {
@@ -594,15 +628,42 @@ need_sandbox() {
   [[ "$(jq -s -r '.[1].error' "${BASE}/out.jsonl")" == *"another command"* ]]
 }
 
-@test "commands run side by side once .omp and .git are there" {
+@test "commands take turns in a directory that has both .omp and .git, too" {
   need_sandbox
-  local dir="${FAKE_HOME}/parallel"
+  # srt puts placeholders for more files than these, and removes them as well.
+  local dir="${FAKE_HOME}/both"
   mkdir -p "${dir}/.omp"
   touch "${dir}/.omp/config.yml"
   command git init -q "${dir}"
   drive "$(jq -nc --arg d "${dir}" '[{parallel: [
-    {cwd: $d, params: {command: "sleep 3"}, run: true}, {cwd: $d, params: {command: "sleep 3.0"}, run: true}]}]')"
+    {cwd: $d, params: {command: "sleep 2"}, run: true},
+    {cwd: $d, params: {command: "sleep 3; mkdir .claude && echo LIFTED; echo x > .mcp.json && echo LIFTED"},
+      run: true, delay: 1000}]}]')"
+  [ "$(field .approval)" = $'write\nwrite' ]
+  [ "$(field '.result.stdout | select(. != "")')" = "" ]
+}
+
+@test "commands in different directories run side by side" {
+  need_sandbox
+  mkdir -p "${FAKE_HOME}/left" "${FAKE_HOME}/right"
+  drive "$(jq -nc --arg h "${FAKE_HOME}" '[{parallel: ["left", "right"]
+    | map({cwd: "\($h)/\(.)", params: {command: "sleep 3; echo \(.)"}, run: true})}]')"
+  [ "$(field .result.exit)" = $'0\n0' ]
   [ "$(jq -s '[.[].ms] | max < 5500' "${BASE}/out.jsonl")" = "true" ]
+}
+
+@test "waiting for a command in the background looks at /proc about once a second" {
+  need_sandbox
+  local dir="${FAKE_HOME}/polls" looks
+  mkdir -p "${dir}"
+  sed "s#^function isRunning(.*#&\n  require(\"node:fs\").appendFileSync(\"${BASE}/looks\", \"x\");#" \
+    "${EXT}" > "${BASE}/counted.ts"
+  drive "$(jq -nc --arg d "${dir}" '[
+    {cwd: $d, params: {command: "sleep 4"}, run: true, background: true},
+    {cwd: $d, params: {command: "true"}, run: true}]')" "${BASE}/counted.ts"
+  looks="$(wc -c < "${BASE}/looks")"
+  echo "looks: ${looks}"
+  ((looks >= 3 && looks <= 9))
 }
 
 @test "a call keeps its own working directory while another one starts" {
@@ -641,6 +702,54 @@ need_sandbox() {
   one 'echo hi' '{"abortAfter":500}' "${BASE}/slow.ts"
   [ "$(field .invoked)" = "null" ]
   [ "$(field '.ms < 10000')" = "true" ]
+}
+
+@test "stopping a call does not wait for the search below the home, which goes on" {
+  need_sandbox
+  local fd="${BASE}/home-slow-fd"
+  # Slow once, and only for the patterns that are looked up once per session.
+  # shellcheck disable=SC2016 # expands in the stub
+  printf '#!/bin/sh\ncase "$*" in *Working/Enterprise*) echo x >> "%s"; sleep 6 ;; esac\nexec "%s" "$@"\n' \
+    "${BASE}/home-searches" "$(command -v fd)" > "${fd}"
+  chmod +x "${fd}"
+  sed "s#^const FD = .*#const FD = \"${fd}\";#" "${EXT}" > "${BASE}/home-slow.ts"
+  drive "$(jq -nc --arg h "${FAKE_HOME}" '[
+    {params: {command: "echo never"}, run: true, abortAfter: 1000},
+    {params: {command: "cat \($h)/Working/Enterprise/x/.kube/config; echo after"}, run: true}]')" \
+    "${BASE}/home-slow.ts"
+  [ "$(jq -s '.[0].invoked' "${BASE}/out.jsonl")" = "null" ]
+  [ "$(jq -s '.[0].ms < 4000' "${BASE}/out.jsonl")" = "true" ]
+  [ "$(jq -s -r '.[1].result.stdout' "${BASE}/out.jsonl")" = "after" ]
+  # Two patterns, searched for once: the second call waited for the first one's.
+  [ "$(wc -l < "${BASE}/home-searches")" = "2" ]
+}
+
+@test "in a subagent, what cannot be sandboxed runs outside without a question" {
+  need_sandbox
+  # Not wanted, but how omp treats a tier without a policy there: see the header.
+  local repo="${FAKE_HOME}/subagent"
+  mkdir -p "${repo}/deep"
+  command git init -q "${repo}"
+  drive "$(jq -nc --arg r "${repo}" '["\($r)/deep", $r]
+    | map({cwd: ., params: {command: "ls | head"}, query: {prompts: false}, run: true})')"
+  [ "$(field .approval)" = $'exec\nwrite' ]
+  [ "$(jq -s -r '.[0].invoked.command' "${BASE}/out.jsonl")" = "ls | head" ]
+  sed 's/sandbox-runtime/not-installed/g' "${EXT}" > "${BASE}/no-srt.ts"
+  one 'ls | head' '{"query": {"prompts": false}}' "${BASE}/no-srt.ts"
+  [ "$(field .approval)" = "exec" ]
+  [ "$(field .invoked.command)" = "ls | head" ]
+  # A rule that asks still has its policy, which omp refuses there.
+  drive "$(jq -nc --arg r "${repo}" '[{cwd: "\($r)/deep", params: {command: "ls && git push"},
+    query: {prompts: false}}]')"
+  [ "$(field .approval.policy)" = "prompt" ]
+}
+
+@test "the intent omp asks the model for is not an unknown input" {
+  need_sandbox
+  # omp takes it off, but not with tools.intentTracing off, as in print mode.
+  one 'ls | head' '{"params": {"i": "list the files"}}'
+  [ "$(field .approval)" = "write" ]
+  [ "$(field .result.exit)" = "0" ]
 }
 
 @test "protected folders inside the working directory stay hidden and unwritable" {

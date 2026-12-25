@@ -29,14 +29,21 @@
     is not sandboxed.
   - Of the *.age files, only those at the top of the working directory are
     hidden, as in Claude.
-  - Without both a .git and a .omp in the working directory, commands take
-    turns: srt lifts the protection of a missing one when any command ends.
-    A second omp in the same directory does not wait, and what srt protects on
-    its own (.mcp.json, .bashrc, ...) has the same gap when both are there.
+  - Commands in one directory take turns, as srt lifts the protection of a
+    missing file when any command ends. One in the background holds its turn
+    until it ends; those that wait fail after 120 seconds. A second omp in the
+    same directory does not wait, so there the protection can be lifted. Tools
+    outside the sandbox load some of these files, such as .mcp.json.
+  - A socket that goes away while a command starts makes bwrap fail ("Can't
+    create file at ..."). The command has not run then; it is not retried.
   - Below the top of a repository nothing is sandboxed, and omp asks:
     protecting the missing .git there breaks git.
-  - Subagents run in yolo: what is excluded from the sandbox runs there
-    unasked, and what has to ask is refused.
+  - In a directory of no repository, that same protection fails some git
+    commands in a line with others, such as `git diff --no-index a b | tail`.
+  - Subagents run in yolo, where omp asks nothing: what has to ask is refused,
+    but what is excluded from the sandbox runs outside it, and so does every
+    other command where there is no sandbox (srt missing, or a working
+    directory it cannot take, such as one below the top of a repository).
 */ -}}
 {{- $claude := includeTemplate "private_dot_claude/settings.json.tmpl" . | fromJson -}}
 {{- $home := .chezmoi.homeDir -}}
@@ -198,15 +205,28 @@ async function matches(root: string, pattern: string, signal?: AbortSignal): Pro
 const expandGlobs = async (patterns: readonly string[], signal?: AbortSignal): Promise<string[]> =>
   (await Promise.all(patterns.map((pattern) => matches(...split(pattern), signal)))).flat();
 
-// srt protects a .omp or .git that is not there with an empty placeholder,
-// and removes it when its command ends. That lifts the protection from every
-// other command still running there, so these take turns. Subagents load this
-// file again, hence the global.
+// Wait for `work`, but not past the call being stopped. The work goes on.
+async function orStop<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  const stopped = Promise.withResolvers<never>();
+  const stop = () => stopped.reject(new Error("sandbox: the call was stopped before its command started"));
+  signal?.addEventListener("abort", stop, { once: true });
+  if (signal?.aborted) stop();
+  try {
+    return await Promise.race([work, stopped.promise]);
+  } finally {
+    signal?.removeEventListener("abort", stop);
+  }
+}
+
+// srt protects a file that is not there (.omp, .git, and its own list, such as
+// .mcp.json) with an empty placeholder, and removes it when its command ends.
+// That lifts the protection from every other command still running there, or
+// makes one that is starting fail. So commands in one directory take turns.
+// Subagents load this file again, hence the global.
 const TURN_WAIT_MS = 120_000;
 const turns: Map<string, Promise<void>> = ((globalThis as any)[Symbol.for("omp-sandbox.turns")] ??= new Map());
 
 async function takeTurn(dir: string, signal?: AbortSignal): Promise<() => void> {
-  if (!isAbsent(join(dir, ".omp")) && !isAbsent(join(dir, ".git"))) return () => {};
   const before = turns.get(dir) ?? Promise.resolve();
   const turn = Promise.withResolvers<void>();
   const mine = before.then(() => turn.promise);
@@ -214,27 +234,25 @@ async function takeTurn(dir: string, signal?: AbortSignal): Promise<() => void> 
   void mine.then(() => {
     if (turns.get(dir) === mine) turns.delete(dir);
   });
-  const giveUp = Promise.withResolvers<never>();
-  const stop = () => giveUp.reject(new Error("sandbox: stopped while waiting for another command"));
-  const late = () =>
-    giveUp.reject(
-      new Error(
-        `sandbox: another command is still running in ${dir}, maybe in the background. Without both a .git and a .omp ` +
-          "there, commands take turns. Wait for it or stop it, then try again.",
+  const late = Promise.withResolvers<never>();
+  const timer = setTimeout(
+    () =>
+      late.reject(
+        new Error(
+          `sandbox: another command is still running in ${dir}, maybe in the background, and commands take turns ` +
+            "there. Wait for it or stop it, then try again.",
+        ),
       ),
-    );
-  const timer = setTimeout(late, TURN_WAIT_MS);
-  signal?.addEventListener("abort", stop, { once: true });
-  if (signal?.aborted) stop();
+    TURN_WAIT_MS,
+  );
   try {
-    await Promise.race([before, giveUp.promise]);
+    await orStop(Promise.race([before, late.promise]), signal);
     return turn.resolve;
   } catch (error) {
     turn.resolve();
     throw error;
   } finally {
     clearTimeout(timer);
-    signal?.removeEventListener("abort", stop);
   }
 }
 
@@ -252,27 +270,30 @@ function isRunning(settings: string): boolean {
 }
 
 async function ended(settings: string): Promise<void> {
-  while (isRunning(settings)) await new Promise((resolve) => setTimeout(resolve, 200).unref());
+  while (isRunning(settings)) await new Promise((resolve) => setTimeout(resolve, 1000).unref());
 }
 
+// Sockets of the sandboxes this extension starts, in any omp. They lead to a
+// proxy with the same allowlist, and come and go with every command.
+const STATE_PREFIX = join(real(tmpdir()), "omp-sandbox-");
+const isOwnSocket = (path: string): boolean =>
+  path.startsWith(STATE_PREFIX) && /^[^/]+\/run\//.test(path.slice(STATE_PREFIX.length));
+
 // Bound socket paths of this machine. Without srt's seccomp step a visible
-// socket can be connected to, and the service behind it is not sandboxed.
+// socket can be connected to, and the service behind it is not sandboxed. One
+// that goes away before the mount makes bwrap fail, with its command not run.
+// That is not retried: the output cannot tell it from a command that did run.
 function socketPaths(): string[] {
   const paths = new Set<string>();
   for (const line of readFileSync("/proc/net/unix", "utf8").split("\n")) {
     const at = line.indexOf(" /");
     if (at < 0) continue;
     const path = line.slice(at + 1);
-    if (!isBelow(path, "/run") && !isBelow(path, "/var/run") && existsSync(path)) paths.add(path);
+    if (isBelow(path, "/run") || isBelow(path, "/var/run") || isOwnSocket(path)) continue;
+    if (existsSync(path)) paths.add(path);
   }
   return [...paths];
 }
-
-const SOCKET_TRIES = 3;
-// Whether bwrap gave up because a socket went away between the look at the
-// list and the mount. Nothing of the command has run then.
-const lostSocket = (output: string, sockets: readonly string[]): boolean =>
-  output.includes("bwrap: Can't ") && sockets.some((path) => output.includes(path) && !existsSync(path));
 
 export default function sandboxExtension(pi: any) {
   if (!ENABLED) return;
@@ -289,7 +310,9 @@ export default function sandboxExtension(pi: any) {
   });
 
   const parameters = ALLOW_UNSANDBOXED ? builtin.parameters.merge({ "unsandboxed?": "boolean" }) : builtin.parameters;
-  const INPUTS = new Set(Object.keys(parameters.toJsonSchema().properties));
+  // `i` is the intent omp asks the model for. omp takes it off, but not with
+  // tools.intentTracing off, where a model may still copy it from its history.
+  const INPUTS = new Set([...Object.keys(parameters.toJsonSchema().properties), "i"]);
 
   let cwd = process.cwd();
   let state: string | undefined;
@@ -302,8 +325,9 @@ export default function sandboxExtension(pi: any) {
 
   function stateDir(): string {
     if (!state) {
-      state = mkdtempSync(join(real(tmpdir()), "omp-sandbox-"));
-      mkdirSync(join(state, "tmp"));
+      state = mkdtempSync(STATE_PREFIX);
+      mkdirSync(join(state, "tmp")); // the command's
+      mkdirSync(join(state, "run")); // srt's own, with its sockets
       mkdirSync(join(state, "settings"));
     }
     return state;
@@ -331,14 +355,12 @@ export default function sandboxExtension(pi: any) {
     return undefined;
   }
 
-  // The command line that runs `command` in the sandbox, its settings file, and
-  // the sockets it hides.
-  function launch(dir: string, command: string, hidden: readonly string[]): { line: string; file: string; sockets: string[] } {
+  // The command line that runs `command` in the sandbox, and its settings file.
+  function launch(dir: string, command: string, hidden: readonly string[], sockets: readonly string[]): { line: string; file: string } {
     for (const path of [NODE, SRT, BWRAP, SOCAT, RIPGREP, FD]) {
       if (!path || !existsSync(path)) throw new Error(`sandbox: ${path || "bwrap, socat, rg or fd"} is missing`);
     }
     const base = stateDir();
-    const sockets = socketPaths();
     const config = {
       network: { allowedDomains: ALLOWED_DOMAINS, deniedDomains: [], allowAllUnixSockets: true },
       filesystem: {
@@ -358,8 +380,9 @@ export default function sandboxExtension(pi: any) {
     const file = join(base, "settings", `${count++}.json`);
     writeFileSync(file, JSON.stringify(config), { mode: 0o600 });
     const unset = LAUNCHER_UNSET.flatMap((name) => ["-u", name]);
-    const argv = ["/usr/bin/env", ...unset, `CLAUDE_CODE_TMPDIR=${join(base, "tmp")}`, NODE, SRT, "-s", file, "-c", command];
-    return { line: argv.map(quote).join(" "), file, sockets };
+    const tmp = [`TMPDIR=${join(base, "run")}`, `CLAUDE_CODE_TMPDIR=${join(base, "tmp")}`];
+    const argv = ["/usr/bin/env", ...unset, ...tmp, NODE, SRT, "-s", file, "-c", command];
+    return { line: argv.map(quote).join(" "), file };
   }
 
   // Why commands cannot be sandboxed here, if so. A sandbox that fails to
@@ -370,13 +393,8 @@ export default function sandboxExtension(pi: any) {
       try {
         if (process.platform !== "linux") throw new Error("sandbox: Linux only");
         const tmp = join(stateDir(), "tmp");
-        const start = () => {
-          const { line, sockets } = launch(tmp, "true", []);
-          const run = Bun.spawnSync(["/bin/sh", "-c", line], { cwd: tmp, stdin: "ignore", timeout: 15_000 });
-          return { run, again: run.exitCode !== 0 && lostSocket(run.stderr.toString(), sockets) };
-        };
-        let { run, again } = start();
-        for (let tries = 1; again && tries < SOCKET_TRIES; tries++) ({ run, again } = start());
+        const { line } = launch(tmp, "true", [], []);
+        const run = Bun.spawnSync(["/bin/sh", "-c", line], { cwd: tmp, stdin: "ignore", timeout: 15_000 });
         if (run.exitCode !== 0) throw new Error(`sandbox: ${run.stderr.toString().trim().slice(0, 300) || "does not start"}`);
       } catch (error) {
         problem = error instanceof Error ? error.message : String(error);
@@ -461,25 +479,16 @@ export default function sandboxExtension(pi: any) {
           homeGlobs = undefined;
           throw error;
         });
-        const found = await Promise.all([
+        const search = Promise.all([
           homeGlobs,
           expandGlobs(HOME_GLOBS.filter(isWorktree), signal),
           matches(dir, `{${BELOW_CWD.join(",")}}`, signal),
         ]);
-        signal?.throwIfAborted();
-        const hidden = found.flat();
+        const hidden = (await orStop(search, signal)).flat();
         if (hidden.some((path) => isBelow(dir, real(path)))) throw new Error(`sandbox: ${dir} is protected`);
-        for (let tries = 1; ; tries++) {
-          const wrapped = launch(dir, rest.command, hidden);
-          file = wrapped.file;
-          const again = (output: string) => tries < SOCKET_TRIES && lostSocket(output, wrapped.sockets);
-          try {
-            const result = await ctx.invokeTool({ ...rest, command: wrapped.line });
-            if (!again((result?.content ?? []).map((part: any) => part.text ?? "").join("\n"))) return result;
-          } catch (error) {
-            if (!again(String(error))) throw error;
-          }
-        }
+        const wrapped = launch(dir, rest.command, hidden, socketPaths());
+        file = wrapped.file;
+        return await ctx.invokeTool({ ...rest, command: wrapped.line });
       } finally {
         if (file) void ended(file).then(endTurn);
         else endTurn();
