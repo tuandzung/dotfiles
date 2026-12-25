@@ -129,6 +129,7 @@
       "tools" $tools
       "bash" (dict "gitGuard" true "patterns" $patterns)
       "skills" (dict "enableAgentsUser" true)
+      "task" (dict "enableLsp" true)
       "statusLine" (dict "showHookStatus" true) -}}
 
 {{- $merged := mergeOverwrite (deepCopy $live) $managed -}}

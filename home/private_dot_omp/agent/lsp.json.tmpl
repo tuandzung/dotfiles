@@ -1,0 +1,126 @@
+{{- /*
+  oh-my-pi language servers (~/.omp/agent/lsp.json), merged by omp over its
+  built-in definitions: field by field for each server, an object field
+  (settings, initOptions) replaced whole. omp expands neither ~ nor variables
+  in a command.
+
+  "Shared" servers run through lsp-share (scripts/lib/lsp_share.sh), so omp and
+  neovim use one process. Two clients share it only when the server, its
+  arguments and the workspace are the same: keep the arguments equal to those
+  neovim passes.
+
+  The gopls settings come from neovim's lua/plugins/languages/go.lua, less what
+  only an editor shows (hints, code lenses, semantic tokens). Those that matter
+  in yaml.lua and lua.lua next to it (no key ordering, no telemetry, no third
+  party check) are what omp or the server does already, so they are not
+  repeated: an entry here would drop omp's other settings. schemaStore stays on:
+  neovim turns it off for a plugin omp does not have.
+
+  Left at omp's own definition: yamlls, vscode-json-language-server, biome, and
+  rust-analyzer, which omp runs through a running lspmux by itself.
+  Left out on purpose: harper, typos, copilot, terragrunt-ls, the GitHub
+  Actions servers, hyprls and kcl.
+*/ -}}
+{{- $home := .chezmoi.homeDir -}}
+{{- $share := printf "%s/.local/bin/lsp-share" $home -}}
+{{- $gitlabCache := printf "%s/.cache/gitlab-ci-ls/" $home -}}
+
+{{- $servers := dict
+      "tailwindcss" (dict "disabled" true)
+      "ty" (dict "disabled" true)
+-}}
+
+{{- /* Direct. gopls shares on its own, through the daemon -remote=auto starts. */ -}}
+{{- $_ := set $servers "gopls" (dict
+      "args" (list "-remote=auto")
+      "settings" (dict "gopls" (dict
+        "gofumpt" true
+        "staticcheck" true
+        "analyses" (dict "nilness" true "unusedparams" true "unusedwrite" true "useany" true)))) -}}
+{{- $_ := set $servers "vale-ls" (dict
+      "command" "vale-ls"
+      "args" list
+      "fileTypes" (list ".md" ".markdown" ".tex")
+      "rootMarkers" (list ".git")
+      "isLinter" true
+      "initOptions" (dict "filter" ".Level == \"error\"")) -}}
+
+{{- /* Shared, defined by omp: only how they start changes. */ -}}
+{{- range $name, $args := dict
+      "bashls" (list "bash-language-server" "start")
+      "dockerls" (list "docker-langserver" "--stdio")
+      "helm-ls" (list "helm_ls" "serve")
+      "lua-language-server" (list "lua-language-server")
+      "marksman" (list "marksman" "server")
+      "pyright" (list "pyright-langserver" "--stdio")
+      "ruff" (list "ruff" "server")
+      "terraformls" (list "terraform-ls" "serve")
+      "texlab" (list "texlab") -}}
+{{-   $_ := set $servers $name (dict "command" $share "args" $args) -}}
+{{- end -}}
+{{- /* A link to lsp-share: omp treats clangd apart only when the command has that name. */ -}}
+{{- $_ := set $servers "clangd" (dict
+      "command" (printf "%s/.local/lib/lsp-share/clangd" $home)
+      "args" (list "--background-index" "--clang-tidy" "--header-insertion=iwyu"
+        "--completion-style=detailed" "--function-arg-placeholders" "--fallback-style=llvm")
+      "initOptions" (dict "usePlaceholders" true "completeUnimported" true "clangdFileStatus" true)) -}}
+
+{{- /*
+  Shared, unknown to omp. languageId is set where omp would send "plaintext"
+  or, for a compose file, "yaml". It holds for every file of a server, so ltex
+  keeps omp's guess: right for .tex, "plaintext" for .bib.
+*/ -}}
+{{- $new := dict
+      "fish_lsp" (dict
+        "args" (list "fish-lsp" "start")
+        "fileTypes" (list ".fish")
+        "rootMarkers" (list "config.fish" ".git"))
+      "taplo" (dict
+        "args" (list "taplo" "lsp" "stdio")
+        "fileTypes" (list ".toml")
+        "rootMarkers" (list ".taplo.toml" "taplo.toml" ".git"))
+      "docker_compose_language_service" (dict
+        "args" (list "docker-compose-langserver" "--stdio")
+        "fileTypes" (list "docker-compose.yaml" "docker-compose.yml" "compose.yaml" "compose.yml")
+        "rootMarkers" (list "docker-compose.yaml" "docker-compose.yml" "compose.yaml" "compose.yml" ".git")
+        "languageId" "dockercompose")
+      "gitlab_ci_ls" (dict
+        "args" (list "gitlab-ci-ls")
+        "fileTypes" (list ".gitlab-ci.yml")
+        "rootMarkers" (list ".gitlab-ci.yml" ".git")
+        "initOptions" (dict
+          "cache_path" $gitlabCache
+          "log_path" (printf "%s/log/gitlab-ci-ls.log" $gitlabCache)))
+      "regal" (dict
+        "args" (list "regal" "language-server")
+        "fileTypes" (list ".rego")
+        "rootMarkers" (list ".regal" ".regal.yaml" ".git")
+        "languageId" "rego")
+      "tilt_ls" (dict
+        "args" (list "tilt" "lsp" "start")
+        "fileTypes" (list "Tiltfile")
+        "rootMarkers" (list "Tiltfile" ".git")
+        "languageId" "tiltfile")
+      "tinymist" (dict
+        "args" (list "tinymist")
+        "fileTypes" (list ".typ")
+        "rootMarkers" (list "typst.toml" ".git")
+        "languageId" "typst"
+        "settings" (dict "formatterMode" "typstyle"))
+      "vacuum" (dict
+        "args" (list "vacuum" "language-server")
+        "fileTypes" (list "openapi.yaml" "openapi.yml" "openapi.json" "swagger.yaml" "swagger.yml" "swagger.json")
+        "rootMarkers" (list "vacuum.conf.yaml" ".git"))
+      "ltex" (dict
+        "args" (list "ltex-ls")
+        "fileTypes" (list ".tex" ".bib")
+        "rootMarkers" (list ".git"))
+      "neocmake" (dict
+        "args" (list "neocmakelsp" "stdio")
+        "fileTypes" (list ".cmake" "CMakeLists.txt")
+        "rootMarkers" (list ".neocmake.toml" ".git"))
+-}}
+{{- range $name, $server := $new -}}
+{{-   $_ := set $servers $name (merge (dict "command" $share) $server) -}}
+{{- end -}}
+{{ dict "servers" $servers | toPrettyJson }}

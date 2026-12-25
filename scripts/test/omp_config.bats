@@ -35,6 +35,9 @@ theme:
 customUserKey: keep-me
 tools:
   approvalMode: yolo
+task:
+  enableLsp: false
+  maxConcurrency: 3
 EOF
   )"
   export LIVE
@@ -44,12 +47,14 @@ EOF
   chezmoi execute-template --source "${TREE}" \
     --file "${OMP}/mcp.json.tmpl" > "${BATS_FILE_TMPDIR}/mcp.json"
   chezmoi execute-template --source "${TREE}" \
+    --file "${OMP}/lsp.json.tmpl" > "${BATS_FILE_TMPDIR}/lsp.json"
+  chezmoi execute-template --source "${TREE}" \
     --file "${OMP}/RULES.md.tmpl" > "${BATS_FILE_TMPDIR}/RULES.md"
   chezmoi execute-template --source "${TREE}" \
     --file "${root}/home/.chezmoitemplates/ai/ai-data.yaml.tmpl" > "${BATS_FILE_TMPDIR}/ai-data.yaml"
   mkdir -p "${BATS_FILE_TMPDIR}/extensions"
   local ext
-  for ext in guard lint-shell notify; do
+  for ext in guard lint-shell notify sandbox; do
     chezmoi execute-template --source "${TREE}" \
       --file "${OMP}/extensions/${ext}.ts.tmpl" > "${BATS_FILE_TMPDIR}/extensions/${ext}.ts"
   done
@@ -58,6 +63,7 @@ EOF
 setup() {
   CONFIG="${BATS_FILE_TMPDIR}/config.yml"
   MCP="${BATS_FILE_TMPDIR}/mcp.json"
+  LSP="${BATS_FILE_TMPDIR}/lsp.json"
   RULES="${BATS_FILE_TMPDIR}/RULES.md"
   DATA="${BATS_FILE_TMPDIR}/ai-data.yaml"
   EXT_DIR="${BATS_FILE_TMPDIR}/extensions"
@@ -115,6 +121,12 @@ run_guard() {
   [ "${output}" = "true" ]
 }
 
+@test "modify_config.yml turns language servers on for subagents, keeping other task keys" {
+  run yq -r '.task.enableLsp, .task.maxConcurrency' "${CONFIG}"
+  [ "${status}" -eq 0 ]
+  [ "${output}" = $'true\n3' ]
+}
+
 @test "modify_config.yml orders bash.patterns as deny, then prompt, then allow" {
   run yq -r '.bash.patterns[].approval' "${CONFIG}"
   [ "${status}" -eq 0 ]
@@ -165,6 +177,48 @@ run_guard() {
   [ -n "${expected}" ]
   actual="$(jq -r '.mcpServers | keys[]' "${MCP}" | sort)"
   [ "${actual}" = "${expected}" ]
+}
+
+# Print the names of the lsp.json servers a jq condition selects, on one line.
+lsp_servers() {
+  jq -r "[.servers | to_entries[] | select(.value | $1) | .key] | sort | join(\" \")" "${LSP}"
+}
+
+@test "lsp.json shares, runs directly and disables the intended servers" {
+  [ "$(lsp_servers .disabled)" = "tailwindcss ty" ]
+  [ "$(lsp_servers '(.command // "") | endswith("/.local/bin/lsp-share")')" = "bashls \
+docker_compose_language_service dockerls fish_lsp gitlab_ci_ls helm-ls ltex \
+lua-language-server marksman neocmake pyright regal ruff taplo terraformls \
+texlab tilt_ls tinymist vacuum" ]
+  [ "$(lsp_servers '(.disabled or ((.command // "") | endswith("/lsp-share"))) | not')" = \
+    "clangd gopls vale-ls" ]
+}
+
+@test "lsp.json names no command omp would have to expand" {
+  run jq -e '[.servers[].command // empty | select(test("[~$]"))] == []' "${LSP}"
+  [ "${status}" -eq 0 ]
+}
+
+@test "lsp.json gives every shared server its command, and clangd its link and flags" {
+  run jq -e '[.servers[] | select((.command // "") | endswith("/lsp-share"))
+    | (.args | length) > 0] | all' "${LSP}"
+  [ "${status}" -eq 0 ]
+  run jq -r '.servers.clangd | .command, (.args | join(" "))' "${LSP}"
+  [ "${lines[0]}" = "${HOME}/.local/lib/lsp-share/clangd" ]
+  [ "${lines[1]}" = "--background-index --clang-tidy --header-insertion=iwyu \
+--completion-style=detailed --function-arg-placeholders --fallback-style=llvm" ]
+}
+
+@test "lsp.json gives every server omp does not know what it requires" {
+  # omp drops a new server without all three.
+  run jq -c '[.servers | to_entries[]
+    | select(.key | IN("fish_lsp", "taplo", "docker_compose_language_service",
+      "gitlab_ci_ls", "regal", "tilt_ls", "tinymist", "vacuum", "ltex",
+      "neocmake", "vale-ls"))
+    | select((.value | .command and (.fileTypes | length > 0)
+      and (.rootMarkers | length > 0)) | not) | .key]' "${LSP}"
+  [ "${status}" -eq 0 ]
+  [ "${output}" = "[]" ]
 }
 
 @test "guard.ts blocks file tools on secret paths and allows normal files" {
@@ -292,4 +346,14 @@ run_guard() {
   ' "${EXT_DIR}/lint-shell.ts" "${EXT_DIR}/notify.ts"
   [ "${status}" -eq 0 ]
   [ "${output}" = "tool_result,agent_end" ]
+}
+
+# omp_sandbox.bats tries to reach the socket itself, but runs on Linux only.
+@test "the bash sandbox hides the directory of the lspmux socket, and creates it first" {
+  local ext="${EXT_DIR}/sandbox.ts"
+  sed -n 's/^const DENY_READ: readonly string\[\] = \(.*\);$/\1/p' "${ext}" \
+    | jq -e 'index("~/.local/state/lsp-share")'
+  # shellcheck disable=SC2016 # a JavaScript template
+  grep -F 'const LSP_SHARE = `${HOME}/.local/state/lsp-share`;' "${ext}"
+  grep -F 'mkdirSync(LSP_SHARE, { recursive: true, mode: 0o700 });' "${ext}"
 }
