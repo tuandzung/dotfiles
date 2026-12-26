@@ -405,6 +405,44 @@ matching_kinds() {
   done
 }
 
+@test "guard: it falls back to grealpath where realpath is not GNU's, and denies without either" {
+  local gnu
+  gnu="$(type -P grealpath || type -P realpath)"
+  "${gnu}" -ms / > /dev/null 2>&1 || skip "GNU realpath is not installed"
+  mkdir -p "${TMP}/bin"
+  # Answers like the one of macOS.
+  printf '#!/bin/sh\necho "realpath: illegal option -- m" >&2\nexit 1\n' > "${TMP}/bin/realpath"
+  chmod +x "${TMP}/bin/realpath"
+  # Not a link: coreutils in one binary goes by the name it is called with.
+  printf '#!/bin/sh\nexec "%s" "$@"\n' "${gnu}" > "${TMP}/bin/grealpath"
+  chmod +x "${TMP}/bin/grealpath"
+  PATH="${TMP}/bin:${PATH}" run_hook guard "$(file_call read_file /x/y/../.envrc)"
+  assert_secret deny /x/.envrc
+  PATH="${TMP}/bin:${PATH}" run_hook guard "$(file_call read_file /x/plain)"
+  assert_decision none
+  cp "${TMP}/bin/realpath" "${TMP}/bin/grealpath"
+  PATH="${TMP}/bin:${PATH}" run_hook guard "$(file_call read_file /x/plain)"
+  assert_decision deny
+  [[ "$(jq -r .reason <<< "${output}")" == *"guard hook failed"* ]]
+  PATH="${TMP}/bin:${PATH}" run_hook guard "$(command_call 'cat /x/plain')"
+  assert_decision deny
+  [[ "$(jq -r .reason <<< "${output}")" == *"guard hook failed"* ]]
+}
+
+@test "guard: macOS opens a path in any case, and by its data volume" {
+  [[ "$(uname -s)" == Darwin ]] || skip "macOS only"
+  local path
+  for path in /x/.ENVRC /x/A.Age "${HOME}/.SSH/fake" "${HOME^^}/.ssh/fake" \
+    "/System/Volumes/Data${HOME}/.ssh/fake" "/system/volumes/data${HOME}/.Ssh/fake"; do
+    run_hook guard "$(file_call read_file "${path}")"
+    assert_secret deny ""
+    run_hook guard "$(command_call "docker run -v ${path}:/x img")"
+    assert_secret force_ask ""
+  done
+  run_hook guard "$(file_call read_file /System/Volumes/Data/x/plain)"
+  assert_decision none
+}
+
 @test "guard: the login stores of the settings are refused too" {
   local path
   for path in .codex/auth.json .config/gcloud/x .config/gcloud .mozilla/x .config/rbw-work/x; do

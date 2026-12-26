@@ -174,7 +174,11 @@ function _absolute {
 # @stdout The denied path as it resolves, nothing when all are fine
 #######################################
 function _first_denied {
-  local list lexical physical candidate pattern
+  local list lexical physical candidate pattern realpath=realpath
+  # The one of macOS knows neither -m nor -s; Homebrew has GNU's as grealpath.
+  realpath -ms / &> /dev/null || realpath=grealpath
+  # macOS ignores the case of a path. Every caller runs this in a subshell.
+  [[ "${OSTYPE}" != darwin* ]] || shopt -s nocasematch
   dybatpho::create_temp list ".list"
   # The root is always listed: without a word, realpath fails.
   printf '/\0' > "${list}"
@@ -182,11 +186,13 @@ function _first_denied {
   # Once with `..` removed as text, once as the kernel walks it, where
   # `link/..` is the parent of the link's target. The second fails on a
   # symlink loop, which no tool can open either.
-  lexical="$(xargs -0 realpath -ms -- < "${list}" | sort -u)"
-  physical="$(xargs -0 realpath -m -- < "${list}" 2> /dev/null | sort -u || true)"
+  lexical="$(xargs -0 "${realpath}" -ms -- < "${list}" | sort -u)"
+  physical="$(xargs -0 "${realpath}" -m -- < "${list}" 2> /dev/null | sort -u || true)"
   while IFS= read -r candidate; do
     # Antigravity lets the call through when the hook times out, at 30 s.
     ((SECONDS < 15)) || dybatpho::die "too many paths to check in time"
+    # The other name macOS has for every path of the user's volume.
+    [[ "${candidate}" != /System/Volumes/Data/* ]] || candidate="${candidate:20}"
     for pattern in "${DENIED_PATHS[@]}"; do
       # The trailing slash is for a directory whose name in the rule is a glob.
       # shellcheck disable=SC2053 # the right side is a pattern on purpose
