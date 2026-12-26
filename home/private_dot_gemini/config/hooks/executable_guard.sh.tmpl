@@ -222,7 +222,7 @@ function _first_denied {
 # @stdout Absolute paths, NUL-terminated
 #######################################
 function _command_paths {
-  local command base word
+  local command base word sep=$'\x1f'
   dybatpho::expect_args command base -- "$@"
   local -a words=()
   # shellcheck disable=SC2016 # the variable as the agent wrote it
@@ -230,9 +230,12 @@ function _command_paths {
   # shellcheck disable=SC2016 # the variable as the agent wrote it
   command="${command//'$HOME'/"${HOME}"}"
   # Quotes and backslashes go first: `.en"vrc"` is one word to the shell.
-  command="$(tr -d "\"'\\\\" <<< "${command}" | tr ';|&<>()`=:@' ' ')"
+  # Then the space in this macOS directory, which is part of the path.
+  command="$(tr -d "\"'\\\\" <<< "${command}" \
+    | LC_ALL=C sed "s/Application Support/Application${sep}Support/gI" | tr ';|&<>()`=:@' ' ')"
   read -r -d '' -a words <<< "${command}" || true
   for word in ${words[@]+"${words[@]}"}; do
+    word="${word//"${sep}"/ }"
     # Not through _absolute: a subshell per word is slow.
     # shellcheck disable=SC2088 # a literal tilde the agent wrote
     if [[ "${word}" == "~/"* ]]; then

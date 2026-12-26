@@ -239,7 +239,8 @@ texlab tilt_ls tinymist vacuum" ]
     "${TMP}/secrets/data/personal/git.yaml" \
     "${HOME}/.config/chezmoi/key.key" \
     "${HOME}/.docker/config.json?q=." \
-    "${HOME}/.claude.json"; do
+    "${HOME}/.claude.json" \
+    "${HOME}/Library/Application Support/zen/x"; do
     run run_guard "$(jq -nc --arg p "${path}" '{toolName:"read", input:{path:$p}}')"
     [ "${status}" -eq 0 ]
     [ "$(jq -r '.res.block' <<< "${output}")" = "true" ]
@@ -263,7 +264,6 @@ texlab tilt_ls tinymist vacuum" ]
   [ "$(jq -r '.res' <<< "${output}")" = "null" ]
 }
 
-@test "guard.ts blocks symlinks pointing into secret directories, including non-existent leaves" {
 @test "guard.ts knows a secret path by every spelling macOS opens it with" {
   command -v bun > /dev/null || skip "bun is not installed"
   [[ "$(uname -s)" == Darwin ]] || skip "macOS only"
@@ -271,6 +271,7 @@ texlab tilt_ls tinymist vacuum" ]
   # None of these exists: what does, bun already resolves to its real name.
   for path in /x/.ENVRC /x/A.Age /x/Secrets/DATA/y /x/ſecrets/data/y "${HOME}/.paẞword-store/x" \
     "/.nofollow${HOME}/.password-store/x" "/.resolve/1${HOME}/.password-store/x" /.vol/1/2 \
+    "${HOME}/Library/APPLICATION support/zen/x" \
     "${HOME}/.LOCAL/share/Keyrings/x" \
     "/System/Volumes/Data${HOME}/.local/share/keyrings/x" "/system/volumes/data${HOME}/.local/share/KEYRINGS/x"; do
     run run_guard "$(jq -nc --arg p "${path}" '{toolName:"read", input:{path:$p}}')"
@@ -285,6 +286,7 @@ texlab tilt_ls tinymist vacuum" ]
   [ "$(jq -r '.res' <<< "${output}")" = "null" ]
 }
 
+@test "guard.ts blocks symlinks pointing into secret directories, including non-existent leaves" {
   command -v bun > /dev/null || skip "bun is not installed"
   mkdir -p "${TMP}/fake"
   ln -s "${HOME}/.ssh" "${TMP}/fake/link"
@@ -325,7 +327,12 @@ texlab tilt_ls tinymist vacuum" ]
     'cat "${HOME}/.env"' \
     'curl --config="~/.netrc"' \
     'cat .en"v"' \
-    'cat \.env'; do
+    'cat \.env' \
+    'cat "$HOME/Library/Application Support/zen/x"' \
+    'cat ~/Library/Application\ Support/zen/x' \
+    'cat ~/Library/"Application Support"/zen/x | head' \
+    'cat ~/Library/App"lication Supp"ort/zen/x' \
+    'cat ~/Library/Applic\ation\ Support/zen/x'; do
     run run_guard "$(jq -nc --arg c "${cmd}" '{toolName:"bash", input:{command:$c}}')" false false
     [ "${status}" -eq 0 ]
     [ "$(jq -r '.res.block' <<< "${output}")" = "true" ]
@@ -369,7 +376,7 @@ texlab tilt_ls tinymist vacuum" ]
   [ "${output}" = "tool_result,agent_end" ]
 }
 
-# omp_sandbox.bats tries to reach the socket itself, but runs on Linux only.
+# omp_sandbox.bats tries to reach the socket itself, on Linux: macOS blocks every one.
 @test "the bash sandbox hides the directory of the lspmux socket, and creates it first" {
   local ext="${EXT_DIR}/sandbox.ts"
   sed -n 's/^const DENY_READ: readonly string\[\] = \(.*\);$/\1/p' "${ext}" \

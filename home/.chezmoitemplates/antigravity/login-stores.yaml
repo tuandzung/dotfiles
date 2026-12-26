@@ -1,7 +1,8 @@
-# Logins and sessions Antigravity must not read, relative to the home: a file,
-# or a directory with all below it, no glob. They add to the Read deny rules of
-# ai/ai-data.yaml.tmpl, for antigravity-cli/modify_private_settings.json and
-# the guard hook. Working/Enterprise/TCV/.mise.toml is not here: mise reads it
+# Logins and sessions Antigravity and omp must not read, relative to the home: a
+# file, or a directory with all below it, no glob. They add to the Read deny
+# rules of ai/ai-data.yaml.tmpl, for Antigravity's settings
+# (antigravity-cli/modify_private_settings.json) and guard hook, and for omp's
+# guard.ts and sandbox.ts. Working/Enterprise/TCV/.mise.toml is not here: mise reads it
 # for every shim run below that directory.
 stores:
   # Agents and CLIs.
@@ -51,3 +52,32 @@ stores:
   - .config/chromium
   - .config/BraveSoftware
   - .config/vesktop
+  # Where macOS keeps the same, and its own.
+  - Library/Keychains
+  - Library/Cookies
+  - Library/HTTPStorages
+  - Library/Accounts
+  - Library/WebKit
+  - Library/Mail
+  - Library/Messages
+  - Library/Safari
+  - Library/Containers/com.apple.Safari
+  - Library/Thunderbird
+  - Library/Application Support/Firefox
+  - Library/Application Support/zen
+  - Library/Application Support/Google/Chrome
+  - Library/Application Support/Chromium
+  - Library/Application Support/BraveSoftware
+  - Library/Application Support/vesktop
+  - Library/Application Support/glab-cli
+  - Library/Application Support/sops
+  - Library/Preferences/helm
+  - Library/Application Support/steamguard-cli
+  - Library/Application Support/rbw
+  - Library/Application Support/rbw-enterprise_tcv
+  - Library/Application Support/rbw-enterprise_TCV
+  - Library/Application Support/rbw-work
+  - Library/Caches/rbw
+  - Library/Caches/rbw-enterprise_tcv
+  - Library/Caches/rbw-enterprise_TCV
+  - Library/Caches/rbw-work

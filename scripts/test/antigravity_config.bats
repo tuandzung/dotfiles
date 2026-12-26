@@ -435,7 +435,8 @@ matching_kinds() {
   for path in /x/.ENVRC /x/A.Age "${HOME}/.SSH/fake" "${HOME^^}/.ssh/fake" \
     "/System/Volumes/Data${HOME}/.ssh/fake" "/system/volumes/data${HOME}/.Ssh/fake" \
     "${HOME}/.ßh/fake" "${HOME}/.sſh/fake" "${HOME}/."$'\xe2\x84\xaa'"ube/fake" "${HOME}/.conﬁg/gh/hosts.yml" \
-    "${HOME}/.sẞ/../.ẞh/fake" "/.nofollow${HOME}/.ssh/fake" "/.Resolve/1${HOME}/.ssh/fake" /.vol/1/2; do
+    "${HOME}/.sẞ/../.ẞh/fake" "/.nofollow${HOME}/.ssh/fake" "/.Resolve/1${HOME}/.ssh/fake" /.vol/1/2 \
+    "${HOME}/Library/APPLICATION support/zen/x"; do
     run_hook guard "$(file_call read_file "${path}")"
     assert_secret deny ""
     run_hook guard "$(command_call "docker run -v ${path}:/x img")"
@@ -446,12 +447,21 @@ matching_kinds() {
 }
 
 @test "guard: the login stores of the settings are refused too" {
-  local path
-  for path in .codex/auth.json .config/gcloud/x .config/gcloud .mozilla/x .config/rbw-work/x; do
+  local path quote
+  for path in .codex/auth.json .config/gcloud/x .config/gcloud .mozilla/x .config/rbw-work/x \
+    "Library/Application Support/zen/x" "Library/Application Support/sops/age/x" Library/Mail/x \
+    Library/Preferences/helm/x; do
     run_hook guard "$(file_call read_file "${HOME}/${path}")"
     assert_secret deny "${path}"
-    run_hook guard "$(command_call "docker run -v ${HOME}/${path}:/x img")"
+    quote=""
+    [[ "${path}" != *" "* ]] || quote="'"
+    run_hook guard "$(command_call "docker run -v ${quote}${HOME}/${path}:/x${quote} img")"
     assert_secret force_ask "${path}"
+  done
+  # Quotes and backslashes can stand anywhere in the name with the space.
+  for path in 'App"lication Supp"ort' 'Applic\ation\ Support' "Application' 'Support"; do
+    run_hook guard "$(command_call "docker run -v ~/Library/${path}/zen/x:/x img")"
+    assert_secret force_ask "Library/Application Support/zen/x"
   done
   # One list feeds both: every one the settings add is in the guard.
   run jq -r '.permissions.deny[] | select(startswith("read_file(")) | .[10:-1]' "${SETTINGS}"

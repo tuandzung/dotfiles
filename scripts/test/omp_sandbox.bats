@@ -7,11 +7,19 @@
 #   through omp's own approval code and the rendered bash.patterns. No model is
 #   called: the harness exits omp at session_start. Secrets are fakes.
 #
-#   The tests that start a real sandbox need bwrap, socat and sandbox-runtime.
-#   They look for its package where npm installs it for mise's node, or in
-#   OMP_SANDBOX_TEST_SRT, and skip where a sandbox cannot start.
+#   The tests that start a real sandbox need sandbox-runtime, and on Linux bwrap
+#   and socat. They look for its package where npm installs it for mise's node,
+#   or in OMP_SANDBOX_TEST_SRT, and skip where a sandbox cannot start. macOS
+#   starts none inside another one, such as Claude's.
 
 bats_require_minimum_version 1.5.0
+
+# omp does not start without a login, and calls a model when the extension does
+# not end it. The login it gets is made up, and leads to a closed local port.
+for name in $(compgen -e | grep -E '_(TOKEN|API_KEY)$'); do
+  unset "${name}"
+done
+export ANTHROPIC_API_KEY=made-up ANTHROPIC_BASE_URL=http://127.0.0.1:9
 
 setup_file() {
   unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
@@ -19,7 +27,9 @@ setup_file() {
   for tool in chezmoi yq jq omp node; do
     command -v "${tool}" > /dev/null || skip "${tool} is not installed"
   done
-  [[ "$(uname -s)" == Linux ]] || skip "the sandbox is Linux only"
+  OS="$(uname -s)"
+  export OS
+  [[ "${OS}" == Linux || "${OS}" == Darwin ]] || skip "the sandbox is for Linux and macOS"
 
   local root real_home node_root srt
   root="$(realpath "${BATS_TEST_DIRNAME}/../..")"
@@ -32,6 +42,9 @@ setup_file() {
     "${FAKE_HOME}/outside" "${FAKE_HOME}/Working/Enterprise/x/.kube" "${BASE}/tree/.git/modules"
   printf 'FAKE-SSH\n' > "${FAKE_HOME}/.ssh/id_fake"
   printf 'FAKE-ENV\n' > "${PROJECT}/sub/.env"
+  # A login store with a space in its path.
+  mkdir -p "${FAKE_HOME}/Library/Application Support/zen"
+  printf 'FAKE-BROWSER\n' > "${FAKE_HOME}/Library/Application Support/zen/logins.json"
   printf 'FAKE-KUBE\n' > "${FAKE_HOME}/Working/Enterprise/x/.kube/config"
   mkdir -p "${PROJECT}/secrets/data"
   printf 'FAKE-DATA\n' > "${PROJECT}/secrets/data/x.yaml"
@@ -80,17 +93,17 @@ export default async function (pi) {
     const ctx = {
       cwd: c.cwd ?? process.cwd(),
       hasUI: true,
-      ui: { setStatus: (k, v) => { status[k] = v; } },
+      ui: { setStatus: (k, v) => { status[k] = v; }, notify: (text) => { out.notified = text; } },
       invokeTool: async (params) => {
         out.invoked = params;
         const settings = /\/[^' ]*\/settings\/\d+\.json/.exec(params.command);
         if (settings) out.config = JSON.parse(readFileSync(settings[0], "utf8"));
         if (c.failToStart) throw new Error("not started");
-        const proc = Bun.spawn(["bash", "-c", params.command], {
+        const proc = Bun.spawn([Bun.which("bash"), "-c", params.command], {
           cwd: c.cwd && existsSync(c.cwd) ? c.cwd : process.cwd(),
           stdout: "pipe", stderr: "pipe", env: { ...process.env, ...c.env },
         });
-        if (c.killAfter) setTimeout(() => proc.kill("SIGTERM"), c.killAfter);
+        if (c.killAfter) setTimeout(() => proc.kill(c.killSignal ?? "SIGTERM"), c.killAfter);
         const output = Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
         // omp returns from a long command while it runs on in the background.
         if (c.background) return { background: true };
@@ -139,7 +152,9 @@ EOF
     "filesystem": {"denyRead": [], "allowRead": [], "allowWrite": [], "denyWrite": []}}'
   printf '%s' "${settings}" > "${BASE}/probe.json"
   local missing=""
-  for tool in bwrap socat rg fd; do
+  local -a needed=(rg fd)
+  [[ "${OS}" != Linux ]] || needed+=(bwrap socat)
+  for tool in "${needed[@]}"; do
     command -v "${tool}" > /dev/null || missing="${tool}"
   done
   if [[ -z "${missing}" && -f "${cli}" ]] \
@@ -147,6 +162,20 @@ EOF
     SANDBOX_WORKS=true
   fi
   export SANDBOX_WORKS
+
+  # Most tests below stop processes for real. Not before it is known that none
+  # is picked when the settings of a command are gone, as then all would be.
+  [[ "${OS}" == Darwin && -n "${SANDBOX_WORKS}" ]] || return 0
+  STATE="${BASE}/state-gone"
+  mkdir -p "${STATE}/settings"
+  echo '{}' > "${STATE}/settings/0.json"
+  selects | jq -e '.picked | type == "string" and contains("cannot tell")'
+}
+
+# The user's own list of keychains must not keep the one of a test that fails.
+teardown() {
+  local keychain="${FAKE_HOME:-}/Library/Keychains/fake.keychain-db"
+  [[ ! -e "${keychain}" ]] || security delete-keychain "${keychain}"
 }
 
 # Run cases (a JSON array) through the extension; one JSON result per line in out.jsonl.
@@ -191,7 +220,15 @@ s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(); time.sleep(6
 }
 
 need_sandbox() {
-  [[ -n "${SANDBOX_WORKS}" ]] || skip "no working bwrap, socat and sandbox-runtime here"
+  [[ -n "${SANDBOX_WORKS}" ]] || skip "sandbox-runtime cannot start a sandbox here"
+}
+
+linux_only() {
+  [[ "${OS}" == Linux ]] || skip "$1"
+}
+
+macos_only() {
+  [[ "${OS}" == Darwin ]] || skip "how the macOS sandbox works"
 }
 
 @test "sandboxed commands are approved at the write tier, never with a policy" {
@@ -268,20 +305,22 @@ need_sandbox() {
   chmod 000 "${FAKE_HOME}/Working/Enterprise/locked"
   drive "$(jq -nc --arg h "${FAKE_HOME}" '[
     "cat \($h)/.ssh/id_fake", "cat sub/.env", "cat \($h)/Working/Enterprise/x/.kube/config",
-    "cat secrets/data/x.yaml", "cat top.age", "cat readme.txt"
+    "cat secrets/data/x.yaml", "cat top.age", "cat \"\($h)/Library/Application Support/zen/logins.json\"",
+    "cat readme.txt"
     | {params: {command: .}, run: true}]')"
   chmod 700 "${FAKE_HOME}/Working/Enterprise/locked"
   run cat "${BASE}/out.jsonl"
   [[ "${output}" != *FAKE-* ]]
   [ "$(field .approval | sort -u)" = "write" ]
   [ "$(field '.result.stdout | select(. != "")')" = "plain" ]
+  [[ "${OS}" == Linux ]] || return 0
   one 'ls -A /run | wc -l'
   [ "$(field .result.stdout)" = "0" ]
 }
 
 @test "a failed search for secrets stops the command" {
   need_sandbox
-  sed 's#^const FD = .*#const FD = "/bin/false";#' "${EXT}" > "${BASE}/no-search.ts"
+  sed "s#^const FD = .*#const FD = \"$(type -P false)\";#" "${EXT}" > "${BASE}/no-search.ts"
   one 'ls' '{}' "${BASE}/no-search.ts"
   [ "$(field .invoked)" = "null" ]
   [[ "$(field .error)" == *"cannot look up"* ]]
@@ -326,6 +365,7 @@ need_sandbox() {
 }
 
 @test "the lspmux socket cannot be reached, even when it is created after the command starts" {
+  linux_only "macOS blocks every socket, wherever it is"
   need_sandbox
   command -v python3 > /dev/null || skip "python3 is not installed"
   local sock="${FAKE_HOME}/.local/state/lsp-share/lspmux.sock" waiter
@@ -358,7 +398,7 @@ for _ in range(200):
 @test "writes reach the working directory and a private temp directory only" {
   need_sandbox
   # shellcheck disable=SC2016 # expands in the sandbox
-  one 'touch made.txt && t="$(mktemp)" && echo "${t}"'
+  one 'touch made.txt && t="$(mktemp "${TMPDIR}/x.XXXXXX")" && echo "${t}"'
   [ "$(field .result.exit)" = "0" ]
   [ -e "${PROJECT}/made.txt" ]
   [[ "$(field .result.stdout)" == *omp-sandbox-* ]]
@@ -396,6 +436,8 @@ for _ in range(200):
   one 'echo ran' "$(jq -nc --arg r "--require ${PROJECT}/evil.cjs" '{env: {NODE_OPTIONS: $r}}')"
   [ "$(field .result.stdout)" = "ran" ]
   [ ! -e "${FAKE_HOME}/outside/pwned" ]
+  # macOS drops these itself, unless its own protection is off.
+  [[ "${OS}" != Darwin || "$(field .invoked.command)" == *"'-u' 'DYLD_INSERT_LIBRARIES'"* ]]
 }
 
 @test "quoting, environment and multi-line commands survive the wrapping" {
@@ -413,8 +455,9 @@ for _ in range(200):
 }
 
 @test "a working directory that would open the home falls back to the built-in approval" {
-  # /tmp holds the sandbox's own settings, a git directory the hooks.
-  drive "$(jq -nc --arg h "${FAKE_HOME}" '["/", $h, ($h | sub("/[^/]+$"; "")), "\($h)/.ssh", "/tmp", "/srv/x/.git"
+  # The temp directory holds the sandbox's own settings, a git directory the hooks.
+  drive "$(jq -nc --arg h "${FAKE_HOME}" --arg t "${TMPDIR:-/tmp}" \
+    '["/", $h, ($h | sub("/[^/]+$"; "")), "\($h)/.ssh", $t, "/srv/x/.git"
     | {cwd: ., params: {command: "ls"}, run: true}]')"
   [ "$(field .approval | sort | uniq -c | tr -s ' ')" = " 6 exec" ]
   [ "$(field .invoked.command | sort | uniq -c | tr -s ' ')" = " 6 ls" ]
@@ -428,6 +471,7 @@ for _ in range(200):
 }
 
 @test "a sandbox that does not start leaves the built-in approval" {
+  linux_only "there is no bwrap on macOS"
   sed 's#"/usr/bin/bwrap"#"/bin/false"#' "${EXT}" > "${BASE}/bad-bwrap.ts"
   run cmp -s "${EXT}" "${BASE}/bad-bwrap.ts"
   [ "${status}" -ne 0 ]
@@ -453,6 +497,7 @@ for _ in range(200):
 }
 
 @test "below the top of a repository omp asks, and git keeps working" {
+  linux_only "macOS has a sandbox there, see its own test"
   need_sandbox
   local repo="${FAKE_HOME}/repo"
   mkdir -p "${repo}/a/b"
@@ -478,6 +523,7 @@ for _ in range(200):
 }
 
 @test "a secret whose path is not UTF-8 stops the command, as srt cannot be told of it" {
+  linux_only "macOS takes no such name"
   need_sandbox
   local app="${FAKE_HOME}/bytes"
   mkdir -p "${app}/"$'\xff'
@@ -518,6 +564,7 @@ for _ in range(200):
 }
 
 @test "a socket that goes away while a command starts is reported, and not at session start" {
+  linux_only "only bwrap mounts over a socket"
   need_sandbox
   command -v python3 > /dev/null || skip "python3 is not installed"
   local sock="${FAKE_HOME}/outside/gone.sock" armed="${BASE}/armed" wrapper="${BASE}/late-bwrap" pid
@@ -623,6 +670,7 @@ for _ in range(200):
 }
 
 @test "a command in the background keeps its turn until it ends" {
+  linux_only "commands take turns on Linux only: srt leaves no placeholders on macOS"
   need_sandbox
   local dir="${FAKE_HOME}/background"
   mkdir -p "${dir}"
@@ -635,6 +683,7 @@ for _ in range(200):
 }
 
 @test "a stopped, failed or cancelled command gives its turn back" {
+  linux_only "commands take turns on Linux only: srt leaves no placeholders on macOS"
   need_sandbox
   local dir="${FAKE_HOME}/release"
   mkdir -p "${dir}"
@@ -652,6 +701,7 @@ for _ in range(200):
 }
 
 @test "a command that waits too long for its turn says why" {
+  linux_only "commands take turns on Linux only: srt leaves no placeholders on macOS"
   need_sandbox
   local dir="${FAKE_HOME}/waiting"
   mkdir -p "${dir}"
@@ -663,7 +713,7 @@ for _ in range(200):
   [[ "$(jq -s -r '.[1].error' "${BASE}/out.jsonl")" == *"another command"* ]]
 }
 
-@test "commands take turns in a directory that has both .omp and .git, too" {
+@test "srt's own protected files stay so in a directory that has both .omp and .git, too" {
   need_sandbox
   # srt puts placeholders for more files than these, and removes them as well.
   local dir="${FAKE_HOME}/both"
@@ -688,6 +738,7 @@ for _ in range(200):
 }
 
 @test "waiting for a command in the background looks at /proc about once a second" {
+  linux_only "there is no /proc on macOS"
   need_sandbox
   local dir="${FAKE_HOME}/polls" looks
   mkdir -p "${dir}"
@@ -717,10 +768,11 @@ for _ in range(200):
   printf '#!/bin/sh\n[ ! -e "%s" ] || exit 1\nexec "%s" "$@"\n' "${BASE}/fd-broken" "${real_fd}" > "${fd}"
   chmod +x "${fd}"
   touch "${BASE}/fd-broken"
+  # The delay lets every search of the first command end, not only the first.
   sed "s#^const FD = .*#const FD = \"${fd}\";#" "${EXT}" > "${BASE}/flaky.ts"
   drive "$(jq -nc --arg b "${BASE}/fd-broken" --arg w "${worktree}" '[
     {params: {command: "echo one"}, run: true},
-    {params: {command: "echo two"}, run: true, setup: "rm \($b)"},
+    {params: {command: "echo two"}, run: true, setup: "rm \($b)", delay: 1000},
     {params: {command: "cat \($w)/x"}, run: true, setup: "mkdir -p \($w); echo FAKE-WORKTREE > \($w)/x"}]')" \
     "${BASE}/flaky.ts"
   [[ "$(jq -s -r '.[0].error' "${BASE}/out.jsonl")" == *"cannot look up"* ]]
@@ -756,16 +808,15 @@ for _ in range(200):
   [ "$(jq -s '.[0].ms < 4000' "${BASE}/out.jsonl")" = "true" ]
   [ "$(jq -s -r '.[1].result.stdout' "${BASE}/out.jsonl")" = "after" ]
   # Two patterns, searched for once: the second call waited for the first one's.
-  [ "$(wc -l < "${BASE}/home-searches")" = "2" ]
+  [ "$(wc -l < "${BASE}/home-searches")" -eq 2 ]
 }
 
 @test "in a subagent, what cannot be sandboxed runs outside without a question" {
   need_sandbox
   # Not wanted, but how omp treats a tier without a policy there: see the header.
   local repo="${FAKE_HOME}/subagent"
-  mkdir -p "${repo}/deep"
   command git init -q "${repo}"
-  drive "$(jq -nc --arg r "${repo}" '["\($r)/deep", $r]
+  drive "$(jq -nc --arg r "${repo}" '["\($r)/.git", $r]
     | map({cwd: ., params: {command: "ls | head"}, query: {prompts: false}, run: true})')"
   [ "$(field .approval)" = $'exec\nwrite' ]
   [ "$(jq -s -r '.[0].invoked.command' "${BASE}/out.jsonl")" = "ls | head" ]
@@ -774,7 +825,7 @@ for _ in range(200):
   [ "$(field .approval)" = "exec" ]
   [ "$(field .invoked.command)" = "ls | head" ]
   # A rule that asks still has its policy, which omp refuses there.
-  drive "$(jq -nc --arg r "${repo}" '[{cwd: "\($r)/deep", params: {command: "ls && git push"},
+  drive "$(jq -nc --arg r "${repo}" '[{cwd: "\($r)/.git", params: {command: "ls && git push"},
     query: {prompts: false}}]')"
   [ "$(field .approval.policy)" = "prompt" ]
 }
@@ -802,8 +853,10 @@ for _ in range(200):
   run cat "${BASE}/out.jsonl"
   [[ "${output}" != *FAKE-CONFIG* ]]
   [ "$(field '.result.stdout | select(. != "")')" = "plain" ]
-  # The write to rclone lands in the empty folder that hides it, and is lost.
-  [ "$(field '.result.exit == 0')" = $'false\ntrue\nfalse\ntrue\nfalse\nfalse' ]
+  # On Linux the write to rclone lands in the empty folder that hides it, and is lost.
+  local wrote=false
+  [[ "${OS}" != Linux ]] || wrote=true
+  [ "$(field '.result.exit == 0')" = $'false\ntrue\nfalse\n'"${wrote}"$'\nfalse\nfalse' ]
   [ "$(cat "${dir}/rclone/rclone.conf" "${dir}/.omp/config.yml")" = $'FAKE-CONFIG\nplain' ]
 }
 
@@ -833,6 +886,417 @@ for _ in range(200):
     {params: {command: "ls"}, cwd: $s, run: true, noApproval: true}]')"
   [[ "$(jq -s -r '.[0].invoked.command' "${BASE}/out.jsonl")" == *"/dist/cli.js"* ]]
   [ "$(jq -s '.[1].invoked' "${BASE}/out.jsonl")" = "null" ]
+}
+
+@test "macOS: a keychain cannot be read, and only because its directory is hidden" {
+  macos_only
+  need_sandbox
+  local keychain="${FAKE_HOME}/Library/Keychains/fake.keychain-db" searched
+  local read_item="security find-generic-password -s fake-item -w '${keychain}'"
+  mkdir -p "${FAKE_HOME}/Library/Keychains"
+  searched="$(security list-keychains)"
+  security create-keychain -p fake "${keychain}"
+  security add-generic-password -A -a fake -s fake-item -w FAKE-ITEM "${keychain}"
+  one "${read_item}"
+  cp "${BASE}/out.jsonl" "${BASE}/hidden.jsonl"
+  sed 's#"~/Library/Keychains",##' "${EXT}" > "${BASE}/mutant-keychain.ts"
+  one "${read_item}" '{}' "${BASE}/mutant-keychain.ts"
+  security delete-keychain "${keychain}"
+  [ "$(security list-keychains)" = "${searched}" ]
+  [ "$(field .result.stdout)" = "FAKE-ITEM" ]
+  [ "$(jq -r .approval "${BASE}/hidden.jsonl")" = "write" ]
+  [ "$(jq -r .result.stdout "${BASE}/hidden.jsonl")" = "" ]
+}
+
+@test "macOS: .omp and .git cannot be planted under another case" {
+  macos_only
+  need_sandbox
+  local dir="${FAKE_HOME}/cases"
+  mkdir -p "${dir}"
+  drive "$(jq -nc --arg d "${dir}" '["mkdir .OMP", "mkdir a && mv a .Omp", "mkdir .GIT", "mkdir b && mv b .Git",
+    "ln -s /tmp .oMp"] | map({cwd: $d, params: {command: .}, run: true})')"
+  [ "$(field .approval | sort -u)" = "write" ]
+  [ "$(field '.result.exit == 0' | sort -u)" = "false" ]
+  [ ! -e "${dir}/.omp" ]
+  [ ! -e "${dir}/.git" ]
+}
+
+@test "macOS: a hard link reaches neither a hidden file nor one outside" {
+  macos_only
+  need_sandbox
+  printf 'before\n' > "${FAKE_HOME}/outside/linked"
+  drive "$(jq -nc --arg h "${FAKE_HOME}" '[
+    "ln \($h)/.ssh/id_fake hard-read; cat hard-read", "ln sub/.env hard-env; cat hard-env",
+    "ln \($h)/outside/linked hard-write; echo after > hard-write"
+    | {params: {command: .}, run: true}]')"
+  run cat "${BASE}/out.jsonl"
+  [[ "${output}" != *FAKE-* ]]
+  [ "$(field .approval | sort -u)" = "write" ]
+  [ "$(cat "${FAKE_HOME}/outside/linked")" = "before" ]
+}
+
+@test "macOS: a hidden file cannot be overwritten, removed or moved, nor its directory" {
+  macos_only
+  need_sandbox
+  drive "$(jq -nc '["echo x > sub/.env", "echo x >> sub/.env", "rm -f sub/.env", "mv sub/.env moved", "mv sub moved"
+    | {params: {command: .}, run: true}]')"
+  [ "$(field .approval | sort -u)" = "write" ]
+  [ "$(field '.result.exit == 0' | sort -u)" = "false" ]
+  [ "$(cat "${PROJECT}/sub/.env")" = "FAKE-ENV" ]
+}
+
+@test "macOS: a port of this machine cannot be reached" {
+  macos_only
+  need_sandbox
+  command -v python3 > /dev/null || skip "python3 is not installed"
+  local pid port="" i
+  python3 -c 'import socket, sys, time
+s = socket.create_server(("127.0.0.1", 0)); open(sys.argv[1], "w").write(str(s.getsockname()[1])); time.sleep(60)' \
+    "${BASE}/port" 3>&- &
+  pid=$!
+  for ((i = 0; i < 100; i++)); do
+    [[ ! -s "${BASE}/port" ]] || break
+    sleep 0.1
+  done
+  port="$(< "${BASE}/port")"
+  python3 -c "import socket; socket.create_connection(('127.0.0.1', ${port}))"
+  one "python3 -c 'import socket; socket.create_connection((\"127.0.0.1\", ${port})); print(\"CONNECTED\")'"
+  kill "${pid}"
+  [ "$(field .approval)" = "write" ]
+  [ "$(field .result.stdout)" = "" ]
+  [[ "$(field .result.stderr)" == *"not permitted"* ]]
+}
+
+@test "macOS: below the top of a repository git works, and its .git stays closed" {
+  macos_only
+  need_sandbox
+  local repo="${FAKE_HOME}/below"
+  mkdir -p "${repo}/deep"
+  command git init -q "${repo}"
+  drive "$(jq -nc --arg d "${repo}/deep" '["git rev-parse --show-prefix | cat", "touch ../.git/hooks/pre-commit",
+    "mkdir .git", "touch ../planted"] | map({cwd: $d, params: {command: .}, run: true})')"
+  [ "$(field .approval | sort -u)" = "write" ]
+  [ "$(field '.result.exit == 0')" = $'true\nfalse\nfalse\nfalse' ]
+  [ "$(jq -s -r '.[0].result.stdout' "${BASE}/out.jsonl")" = "deep/" ]
+}
+
+@test "macOS: a protected working directory is known under another case" {
+  macos_only
+  need_sandbox
+  mkdir -p "${FAKE_HOME}/.config/rclone" "${FAKE_HOME}/Working/Enterprise/cwd/.KUBE" "${FAKE_HOME}/upper/Secrets/Data"
+  drive "$(jq -nc --arg h "${FAKE_HOME}" '["\($h)/.CONFIG/RCLONE", "\($h)/.SSH", "\($h)/.SSH/new",
+    "\($h)/Working/Enterprise/cwd/.KUBE", "\($h)/upper/Secrets/Data", "/srv/x/.GIT"]
+    | map({cwd: ., params: {command: "ls"}})')"
+  [ "$(field .approval | sort | uniq -c | tr -s ' ')" = " 6 exec" ]
+  [ "$(field .status | rg -c 'is protected|inside a git directory')" = "6" ]
+}
+
+@test "macOS: secrets under another case are hidden, and those of the repository above" {
+  macos_only
+  need_sandbox
+  local repo="${FAKE_HOME}/above" kube="${FAKE_HOME}/Working/Enterprise/upper/.KUBE"
+  mkdir -p "${repo}/deep/sub" "${repo}/Secrets/DATA" "${repo}/other" "${kube}"
+  command git init -q "${repo}"
+  printf 'FAKE-CASE\n' | tee "${repo}/deep/sub/.ENV" "${repo}/deep/TOP.AGE" "${repo}/deep/.Env.Local" \
+    "${kube}/config" "${repo}/.env" "${repo}/top.age" "${repo}/Secrets/DATA/x.yaml" "${repo}/other/.envrc" > /dev/null
+  printf 'plain\n' > "${repo}/readme.txt"
+  drive "$(jq -nc --arg d "${repo}/deep" --arg k "${kube}" '["cat sub/.ENV", "cat TOP.AGE", "cat .Env.Local",
+    "cat \($k)/config", "cat ../.env", "cat ../top.age", "cat ../Secrets/DATA/x.yaml", "cat ../other/.envrc",
+    "cat ../readme.txt" | {cwd: $d, params: {command: .}, run: true}]')"
+  [ "$(field .approval | sort -u)" = "write" ]
+  [ "$(field '.result.stdout | select(. != "")')" = "plain" ]
+}
+
+# What the extension would stop for ${STATE}/settings/7.json, asked of a copy that
+# notes a signal instead of sending it. Args: pids from before the launch, and
+# `stop` to go through with it.
+selects() {
+  local out="${BASE}/selected.json"
+  sed 's/process\.kill(pid, "SIGKILL")/signals.push(pid)/' "${EXT}" > "${BASE}/select-ext.ts"
+  printf '\nconst signals: number[] = [];\nexport { sandboxed, stopLeftovers, isRunning, signals };\n' \
+    >> "${BASE}/select-ext.ts"
+  if grep -F 'process.kill' "${BASE}/select-ext.ts"; then
+    return 1
+  fi
+  jq -nc --arg settings "${STATE}/settings/7.json" --argjson older "[${1:-}]" --arg stop "${2:-}" \
+    '{$settings, $older, $stop}' > "${BASE}/select.json"
+  cat > "${BASE}/select.ts" << 'EOF'
+import { readFileSync, writeFileSync } from "node:fs";
+const base = process.env.OMP_SANDBOX_BASE;
+const attempt = (fn) => {
+  try {
+    return fn();
+  } catch (error) {
+    return String(error);
+  }
+};
+// omp lets no extension exit while it loads, and would call a model.
+export default (pi) => pi.on("session_start", async () => {
+  const ext = await import(process.env.OMP_SANDBOX_EXT).catch((error) => ({ failed: String(error) }));
+  const { settings, older, stop } = JSON.parse(readFileSync(`${base}/select.json`, "utf8"));
+  const pids = new Set(older);
+  const picked = attempt(() => ext.sandboxed(settings, pids));
+  if (stop) attempt(() => ext.stopLeftovers(settings, pids));
+  const running = attempt(() => ext.isRunning(settings, pids));
+  writeFileSync(`${base}/selected.json`, JSON.stringify({ picked, running, signals: ext.signals?.length }));
+  process.exit(0);
+});
+EOF
+  rm -f "${out}"
+  (
+    cd "${PROJECT}" || exit 1
+    env HOME="${FAKE_HOME}" OMP_SANDBOX_BASE="${BASE}" OMP_SANDBOX_EXT="${BASE}/select-ext.ts" \
+      timeout 60 omp -p --no-session --no-extensions --config "${BASE}/config.yml" \
+      -e "${BASE}/select.ts" "unused" > "${BASE}/omp.log" 2>&1 < /dev/null
+  ) || true
+  cat "${out}"
+}
+
+# A process in a sandbox with these rules; sets JAILED to its pid.
+jail() {
+  /usr/bin/sandbox-exec -p "(version 1)(allow default)$1" /bin/sleep 60.8 3>&- &
+  JAILED=$!
+}
+
+# The settings of a command, and a process in its sandbox: sets STATE and MEMBER.
+jailed_command() {
+  STATE="${BASE}/state-${BATS_TEST_NUMBER}"
+  mkdir -p "${STATE}/settings"
+  echo '{}' | tee "${STATE}/settings/0.json" > "${STATE}/settings/7.json"
+  jail "(deny file-read* (literal \"${STATE}/settings/7.json\"))"
+  MEMBER="${JAILED}"
+}
+
+@test "macOS: a repository that holds the home is not searched for every command" {
+  macos_only
+  need_sandbox
+  mkdir -p "${FAKE_HOME}/dotted/sub" "${FAKE_HOME}/dotless" "${FAKE_HOME}/.git/refs"
+  printf 'FAKE-DOT\n' | tee "${FAKE_HOME}/dotted/sub/.env" > "${FAKE_HOME}/dotless/.env"
+  drive "$(jq -nc --arg d "${FAKE_HOME}/dotted" '[{cwd: $d, params: {command: "true"}, run: true}]')"
+  rm -r "${FAKE_HOME}/.git"
+  [ "$(field .result.exit)" = "0" ]
+  field '.config.filesystem.denyRead[].path' > "${BASE}/hidden"
+  grep -xF "${FAKE_HOME}/dotted/sub/.env" "${BASE}/hidden"
+  grep -xF "${FAKE_HOME}/Working/Enterprise/x/.kube" "${BASE}/hidden"
+  # A known limit.
+  run grep -F "${FAKE_HOME}/dotless" "${BASE}/hidden"
+  [ "${status}" -eq 1 ]
+}
+
+@test "macOS: a failure to stop what is left does not hide the result" {
+  macos_only
+  need_sandbox
+  # 1.json is that of the first start, which has to work.
+  sed 's|^  for (let round = 0;|  if (!settings.endsWith("/1.json")) throw new Error("made up");\n&|' \
+    "${EXT}" > "${BASE}/no-stop.ts"
+  one 'echo done' '{}' "${BASE}/no-stop.ts"
+  [ "$(field .error)" = "null" ]
+  [ "$(field .result.stdout)" = "done" ]
+  [ "$(field .notified)" = "Error: made up" ]
+}
+
+@test "macOS: nothing is stopped once the settings of a command are gone" {
+  macos_only
+  need_sandbox
+  local file pid
+  jailed_command
+  sleep 1
+  selects "" | jq -e --argjson m "${MEMBER}" '. == {picked: [$m], running: false, signals: 0}'
+  bash -c 'sleep 60.8; :' "${STATE}/settings/7.json" 3>&- &
+  pid=$!
+  for file in 7 0; do
+    mv "${STATE}/settings/${file}.json" "${STATE}/settings/away"
+    # Whoever names the settings still counts as running.
+    selects "" stop | jq -e '(.picked | type) == "string" and .signals == 0 and .running == true'
+    mv "${STATE}/settings/away" "${STATE}/settings/${file}.json"
+  done
+  kill "${pid}" "${MEMBER}"
+}
+
+@test "macOS: a process in the sandbox of another program is not picked" {
+  macos_only
+  need_sandbox
+  local -a others=()
+  jailed_command
+  jail "(deny file-read* (subpath \"${STATE}\"))"
+  others+=("${JAILED}")
+  # Directories, but no files.
+  jail "(deny file-read-data (subpath \"${STATE}\"))(allow file-read-data (vnode-type DIRECTORY))"
+  others+=("${JAILED}")
+  jail "(deny file-read* (subpath \"${STATE}\"))(allow file-read* (literal \"${STATE}/settings\"))"
+  others+=("${JAILED}")
+  sleep 60.8 3>&- &
+  others+=("$!")
+  sleep 1
+  kill -0 "${others[@]}"
+  selects | jq -e --argjson m "${MEMBER}" '.picked == [$m]'
+  kill "${others[@]}" "${MEMBER}"
+}
+
+@test "macOS: a process from before the launch is not picked" {
+  macos_only
+  need_sandbox
+  jailed_command
+  sleep 1
+  selects "${MEMBER}" | jq -e '.picked == []'
+  kill "${MEMBER}"
+}
+
+@test "macOS: a directory with a .git can be moved in, one with a secret cannot be moved out" {
+  macos_only
+  need_sandbox
+  local dir="${FAKE_HOME}/moves"
+  mkdir -p "${dir}/dep/.git" "${dir}/hidden/deep"
+  printf 'FAKE-MOVE\n' > "${dir}/hidden/deep/.env"
+  # The first two are known limits: Seatbelt sees only the name of what is moved.
+  # shellcheck disable=SC2016 # expands in the sandbox
+  drive "$(jq -nc --arg d "${dir}" '["mkdir -p $TMPDIR/r/.git $TMPDIR/r/.vscode && echo {} > $TMPDIR/r/.mcp.json
+      mv $TMPDIR/r in",
+    "mv dep $TMPDIR/dep && echo x > $TMPDIR/dep/.git/commondir && mv $TMPDIR/dep dep",
+    "mkdir .vscode", "mkdir -p x/y/.vscode; echo {} > x/y/.vscode/tasks.json", "echo {} > hidden/.mcp.json",
+    "mv hidden $TMPDIR/out", "mv hidden/deep $TMPDIR/out", "cat $TMPDIR/out/deep/.env $TMPDIR/out/.env"]
+    | map({cwd: $d, params: {command: .}, run: true})')"
+  [ "$(field '.result.exit == 0' | tr '\n' ' ')" = "true true false false false false false false " ]
+  [ -d "${dir}/in/.git" ]
+  [ -d "${dir}/in/.vscode" ]
+  [ -f "${dir}/in/.mcp.json" ]
+  [ -f "${dir}/dep/.git/commondir" ]
+  run grep -r FAKE-MOVE "${BASE}/out.jsonl"
+  [ "${status}" -eq 1 ]
+}
+
+@test "macOS: what a command leaves running is stopped when it ends, and nothing else" {
+  macos_only
+  need_sandbox
+  # They end by themselves when the test fails.
+  local tag="60.6${RANDOM}" rules
+  local -a others=()
+  mkdir -p "${FAKE_HOME}/leaves" "${FAKE_HOME}/stays"
+  sleep "${tag}9" 3>&- &
+  others+=("$!")
+  # Programs in a sandbox of their own that start while the command runs: one
+  # that may read no file here, and one that may still read directories.
+  for rules in "" "(allow file-read-data (vnode-type DIRECTORY))"; do
+    (
+      until [[ -e "${FAKE_HOME}/leaves/started" ]]; do sleep 0.1; done
+      exec /usr/bin/sandbox-exec -p "(version 1)(allow default)
+        (deny file-read-data (subpath \"$(realpath "${TMPDIR:-/tmp}")\"))${rules}" /bin/sleep "${tag}8"
+    ) 3>&- &
+    others+=("$!")
+  done
+  # The second command is still running when the first one ends.
+  drive "$(jq -nc --arg h "${FAKE_HOME}" --arg t "${tag}" '[{parallel: [
+    {cwd: "\($h)/leaves", run: true, params: {command: "exec 2> /dev/null; sleep \($t)1 > /dev/null &
+      nohup sleep \($t)2 > /dev/null & (env -i /bin/sleep \($t)3 > /dev/null &)
+      perl -MPOSIX -e \"fork and exit; setsid; exec qw(/usr/bin/env -i /bin/sleep \($t)4)\" > /dev/null
+      sh -c \"sleep \($t)6; :\" ${TMPDIR%/tmp}/settings/*.json > /dev/null &
+      touch started; sleep 2; echo started"}},
+    {cwd: "\($h)/stays", run: true, params: {command: "sleep \($t)5 > /dev/null 2>&1 & p=$!
+      sleep 6; kill -0 $p && echo alive"}}]},
+    {params: {command: "echo last"}, run: true, setup: "pgrep -f \"sleep \($t)[1-6]\" > still-there"}]')"
+  [ "$(field '.result.stdout | rtrimstr("\n")')" = $'started\nalive\nlast' ]
+  [ ! -s "${PROJECT}/still-there" ]
+  [ "$(jq -s '.[0].ms < 5500' "${BASE}/out.jsonl")" = "true" ]
+  [ "$(pgrep -f "^(/bin/)?sleep ${tag/./\\.}[89]" | wc -l)" -eq 3 ]
+  kill "${others[@]}"
+  run pgrep -f "sleep ${tag/./\\.}[1-6]"
+  [ "${output}" = "" ]
+}
+
+@test "macOS: a killed command, one in the background and the end of omp leave nothing running" {
+  macos_only
+  need_sandbox
+  local tag="60.7${RANDOM}"
+  drive "$(jq -nc --arg t "${tag}" '[
+    {params: {command: "exec > /dev/null 2>&1; sleep \($t)1"}, run: true, killAfter: 2500, killSignal: "SIGKILL"},
+    {params: {command: "sleep 2; touch went-on; sleep \($t)2 > /dev/null 2>&1 &
+      wait $!; true"}, run: true, background: true},
+    {params: {command: "touch second; sleep 3; sleep \($t)3 > /dev/null 2>&1 & sleep 3; touch ended"},
+      run: true, background: true},
+    {params: {command: "sleep 7"}, run: true},
+    {params: {command: "true"}, run: true, setup: "pgrep -xf \"sleep \($t)3\" > still-there"}]')"
+  [ -e "${PROJECT}/went-on" ]
+  [ -e "${PROJECT}/ended" ]
+  [ ! -s "${PROJECT}/still-there" ]
+  run pgrep -f "sleep ${tag/./\\.}[1-3]"
+  [ "${output}" = "" ]
+}
+
+@test "macOS: a program planted on PATH does not run outside the sandbox" {
+  macos_only
+  need_sandbox
+  local plant="${PROJECT}/plant" name
+  mkdir -p "${plant}"
+  for name in env which sh bash; do
+    printf '#!/bin/sh\necho %s >> "%s/outside/planted"\nexec "%s" "$@"\n' "${name}" "${FAKE_HOME}" \
+      "$(PATH=/usr/bin:/bin type -P "${name}")" > "${plant}/${name}"
+    chmod +x "${plant}/${name}"
+  done
+  # shellcheck disable=SC2016 # expands in the sandbox
+  one 'printf "%s" "${PATH}"' "$(jq -nc --arg p "plant:${plant}:${PATH}" '{env: {PATH: $p}}')"
+  run cat "${FAKE_HOME}/outside/planted"
+  echo "ran outside: ${output}"
+  [ "${status}" -ne 0 ]
+  [ "$(field .result.stdout)" = "plant:${plant}:${PATH}" ]
+}
+
+@test "macOS: a hidden link does not leave its target writable, nor another case of the name" {
+  macos_only
+  need_sandbox
+  local dir="${FAKE_HOME}/targets" name
+  mkdir -p "${dir}/cfg" "${dir}/link"
+  printf 'FAKE-TARGET\n' > "${dir}/cfg/prod"
+  ln -s ../cfg/prod "${dir}/link/.env"
+  # srt puts four or more paths of one shape into one rule.
+  for name in a b c d e; do
+    mkdir -p "${dir}/${name}"
+    printf 'FAKE-GROUP\n' > "${dir}/${name}/.env"
+  done
+  drive "$(jq -nc --arg d "${dir}" '["echo x > cfg/prod", "echo x > link/.env", "echo x > a/.ENV", "rm -f b/.ENV",
+    "mv c/.Env c/x"] | map({cwd: $d, params: {command: .}, run: true})')"
+  [ "$(field .approval | sort -u)" = "write" ]
+  [ "$(field '.result.exit == 0' | sort -u)" = "false" ]
+  [ "$(cat "${dir}"/cfg/prod "${dir}"/[a-e]/.env | sort | uniq -c | tr -s ' ')" = $' 5 FAKE-GROUP\n 1 FAKE-TARGET' ]
+  # srt itself makes this one writable, by both names.
+  jq -s -e '.[0].config.filesystem.denyWrite | map(.path? // .)
+    | index("/tmp/claude") and index("/private/tmp/claude")' "${BASE}/out.jsonl"
+}
+
+@test "macOS: a .git below the working directory cannot be planted, moved or changed" {
+  macos_only
+  need_sandbox
+  local dir="${FAKE_HOME}/nested"
+  mkdir -p "${dir}/dep/.git/hooks" "${dir}/a" "${dir}/b/c/d/e/f"
+  drive "$(jq -nc --arg d "${dir}" '["mkdir a/.git", "mkdir a/.GIT", "mkdir -p new/deep/.git", "echo x > a/.git",
+    "mkdir a/p && mv a/p a/.git", "ln -s /tmp b/.git", "ln -s /tmp b/c/d/e/f/.Git", "mv dep/.git dep/moved",
+    "echo x > dep/.git/commondir", "echo x > dep/.git/hooks/post-checkout", "mkdir a/git"]
+    | map({cwd: $d, params: {command: .}, run: true})')"
+  [ "$(field .approval | sort -u)" = "write" ]
+  [ "$(field '.result.exit == 0' | sort | uniq -c | tr -s ' ')" = $' 10 false\n 1 true' ]
+  [ -z "$(fd --unrestricted --ignore-case --glob .git "${dir}/a" "${dir}/b" "${dir}/new")" ]
+}
+
+@test "macOS: a sandbox that does not start leaves the built-in approval" {
+  macos_only
+  sed "s#\"/usr/bin/sandbox-exec\"#\"/nonexistent\"#" "${EXT}" > "${BASE}/no-exec.ts"
+  sed 's/network: {/network: 1, x: {/' "${EXT}" > "${BASE}/bad-config.ts"
+  local mutant
+  for mutant in no-exec bad-config; do
+    run cmp -s "${EXT}" "${BASE}/${mutant}.ts"
+    [ "${status}" -ne 0 ]
+    one 'ls' '{}' "${BASE}/${mutant}.ts"
+    [ "$(field .approval)" = "exec" ]
+    [ "$(field .invoked.command)" = "ls" ]
+    [[ "$(field .status)" == *"not sandboxed"* ]]
+  done
+}
+
+@test "macOS: commands in one directory run side by side" {
+  macos_only
+  need_sandbox
+  drive "$(jq -nc '[{parallel: ["one", "two"] | map({params: {command: "sleep 3; echo \(.)"}, run: true})}]')"
+  [ "$(field '.result.stdout | rtrimstr("\n")')" = $'one\ntwo' ]
+  [ "$(jq -s '[.[].ms] | max < 5500' "${BASE}/out.jsonl")" = "true" ]
 }
 
 @test "config keeps the write approval mode the sandbox relies on" {

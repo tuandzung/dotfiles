@@ -179,14 +179,20 @@ function extractFileTargets(input: Record<string, unknown> | undefined): string[
   return targets;
 }
 
+// The space in this macOS directory is part of the path. Quotes and backslashes
+// can stand anywhere in it.
+const APPLICATION_SUPPORT = new RegExp([..."Application Support"].join("[\"'\\\\]*"), "gi");
+
 function tokenizeCommand(command: string): string[] {
   const home = HOME || homedir();
-  const expanded = command.replace(/(?:\$\{HOME\}|\$HOME)(?![A-Za-z0-9_])/g, home);
+  const expanded = command
+    .replace(/(?:\$\{HOME\}|\$HOME)(?![A-Za-z0-9_])/g, home)
+    .replace(APPLICATION_SUPPORT, "Application\x1fSupport");
   const tokens = new Set<string>();
   for (const rawWord of expanded.split(/[\s;|&<>()`]+/)) {
     if (!rawWord) continue;
     // Strip inline quotes and backslash escapes (e.g. `.en"v"`, `\.env`, `--config="~/.netrc"`).
-    const clean = rawWord.replace(/\\(.)/g, "$1").replace(/["']/g, "");
+    const clean = rawWord.replace(/\\(.)/g, "$1").replace(/["']/g, "").replaceAll("\x1f", " ");
     if (!clean) continue;
     tokens.add(clean);
     const eq = clean.indexOf("=");

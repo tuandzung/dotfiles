@@ -9,7 +9,7 @@
 
   Known limits of omp's built-in policy vs Claude Code:
   - omp has no built-in OS/filesystem sandbox. extensions/sandbox.ts runs bash
-    in one (Linux, with srt installed) and approves what runs there, which
+    in one (Linux and macOS, with srt installed) and approves what runs there, which
     relies on approvalMode `write` below: in it, every other command asks.
     Its own header lists what the sandbox does not cover.
   - tools.restrictedFolders prompts on folder access (failing closed

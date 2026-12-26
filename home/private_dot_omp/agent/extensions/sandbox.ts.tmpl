@@ -1,7 +1,8 @@
 {{- /*
-  oh-my-pi bash sandbox: runs bash commands in bubblewrap through Anthropic's
-  sandbox-runtime (srt), with the folders, network hosts and excluded commands
-  of Claude's settings.json.tmpl, so sandboxed commands need no prompt.
+  oh-my-pi bash sandbox: runs bash commands in bubblewrap (Linux) or Seatbelt
+  (macOS) through Anthropic's sandbox-runtime (srt), with the folders, network
+  hosts and excluded commands of Claude's settings.json.tmpl, so sandboxed
+  commands need no prompt.
 
   How it stays safe:
   - It re-registers `bash` and asks omp's own BashTool for the approval of the
@@ -14,13 +15,6 @@
     and execution both see the command they leave.
 
   Known limits:
-  - AppArmor's bwrap-userns-restrict profile breaks srt's seccomp step, which
-    blocks unix sockets. It is off (allowAllUnixSockets); /run is hidden
-    instead, with every socket path bound when the command starts. A socket
-    created later, outside /run, can be reached, and so can one bound by a
-    relative path, as the kernel does not say where that is. lspmux runs any
-    program for whoever reaches its socket, and can start at any time, so the
-    directory of that socket is hidden like /run.
   - Only bash is sandboxed. omp's own shell state (cd, exports) does not carry
     over between sandboxed commands, and its URL paths need a prompt.
   - Commands inherit omp's environment, tokens in it included. The network
@@ -28,9 +22,24 @@
   - Below the working directory, hooks and config of git can be planted: in a
     repository a command creates, in one deeper than srt searches (3 levels),
     and through the .git file of an existing worktree. git run in there later
-    is not sandboxed.
+    is not sandboxed. On macOS that takes a bare repository, or a directory
+    moved in from $TMPDIR with a .git inside.
   - Of the *.age files, only those at the top of the working directory are
     hidden, as in Claude.
+  - $TMPDIR is one directory for all sandboxed commands of a session.
+  - Subagents run in yolo, where omp asks nothing: what has to ask is refused,
+    but what is excluded from the sandbox runs outside it, and so does every
+    other command where there is no sandbox (srt missing, or a working
+    directory it cannot take).
+
+  Known limits on Linux:
+  - AppArmor's bwrap-userns-restrict profile breaks srt's seccomp step, which
+    blocks unix sockets. It is off (allowAllUnixSockets); /run is hidden
+    instead, with every socket path bound when the command starts. A socket
+    created later, outside /run, can be reached, and so can one bound by a
+    relative path, as the kernel does not say where that is. lspmux runs any
+    program for whoever reaches its socket, and can start at any time, so the
+    directory of that socket is hidden like /run.
   - Commands in one directory take turns, as srt lifts the protection of a
     missing file when any command ends. One in the background holds its turn
     until it ends; those that wait fail after 120 seconds. A second omp in the
@@ -42,10 +51,34 @@
     protecting the missing .git there breaks git.
   - In a directory of no repository, that same protection fails some git
     commands in a line with others, such as `git diff --no-index a b | tail`.
-  - Subagents run in yolo, where omp asks nothing: what has to ask is refused,
-    but what is excluded from the sandbox runs outside it, and so does every
-    other command where there is no sandbox (srt missing, or a working
-    directory it cannot take, such as one below the top of a repository).
+
+  Known limits on macOS:
+  - What a command leaves running is stopped when the command ends, or when omp
+    does. A process whose number was in use when the command started is missed,
+    and so is all of it when macOS has cleared the settings from the temp
+    directory by then.
+    Commands go on, sandboxed, if omp itself is killed, or if it ends just
+    before their sandbox starts.
+  - A command can read the secrets that are added after it started.
+  - Of a repository that holds the home, only the secrets below the working
+    directory are hidden, and those that are hidden everywhere: not an .env or
+    secrets/data elsewhere in it.
+  - `git init`, `git clone` and package managers that clone fail below the
+    working directory. They work outside the sandbox, or in $TMPDIR.
+  - A command cannot use a port or a unix socket of this machine.
+  - A .git, and what srt protects, such as .mcp.json or .vscode, cannot be
+    written at any depth. But a directory that holds one can be moved to
+    $TMPDIR, changed there and moved back.
+  - srt leaves open shared memory and semaphores, notifications between
+    programs, the user's preferences, the names of running processes and some
+    system services, and lets a command listen on the port of its own proxy.
+  - Go cannot check TLS certificates: it asks trustd, which is closed, as it is
+    a way to send data out (enableWeakerNetworkIsolation in srt opens it).
+  - Programs that start a sandbox of their own fail, and so do setuid ones,
+    such as ps.
+  - mktemp without a template ignores TMPDIR and fails.
+  - A socket path holds 103 bytes, and srt puts one in the temp directory. With
+    a long TMPDIR no sandbox starts, and omp asks.
 */ -}}
 {{- $claude := includeTemplate "private_dot_claude/settings.json.tmpl" . | fromJson -}}
 {{- $home := .chezmoi.homeDir -}}
@@ -86,6 +119,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -102,6 +136,7 @@ const DENY_READ: readonly string[] = {{ $read | uniq | toJson }};
 const LSP_SHARE = `${HOME}/{{ $lspShare | trimPrefix "~/" }}`;
 const DENY_READ_BELOW_CWD: readonly string[] = {{ $below | uniq | toJson }};
 
+const MACOS = process.platform === "darwin";
 const BWRAP = {{ lookPath "bwrap" | toJson }};
 const SOCAT = {{ lookPath "socat" | toJson }};
 const RIPGREP = {{ lookPath "rg" | toJson }};
@@ -111,12 +146,17 @@ const NODE = `${NODE_ROOT}/bin/node`;
 const SRT = `${NODE_ROOT}/lib/node_modules/@anthropic-ai/sandbox-runtime/dist/cli.js`;
 
 // Variables that load code into the launcher, which runs outside the sandbox.
-const LAUNCHER_UNSET = ["NODE_OPTIONS", "NODE_PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "BASH_ENV", "ENV"];
+const LAUNCHER_UNSET = [
+  ...["NODE_OPTIONS", "NODE_PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "BASH_ENV", "ENV"],
+  ...(MACOS
+    ? ["", "FALLBACK_", "VERSIONED_"].flatMap((kind) => [`DYLD_${kind}LIBRARY_PATH`, `DYLD_${kind}FRAMEWORK_PATH`]).concat("DYLD_INSERT_LIBRARIES")
+    : []),
+];
 // omp's own URL paths (skill://, local://) exist only in its embedded shell.
 const OMP_URL = /(?<![\w.+-])(?!(?:https?|ftp|file|git|ssh|wss?|postgres(?:ql)?|mysql|redis|mongodb|s3|gs):)[a-z][a-z-]+:\/\//;
 
 const DESCRIPTION = `Commands run in a sandbox and need no approval, pipes and loops included.
-- Writable: the session cwd except its .git, and $TMPDIR. Run git that changes the repository on a line of its own. Network: package registries only. Credential paths look empty or missing.
+- Writable: the session cwd except its .git, and $TMPDIR. Run git that changes the repository on a line of its own. Network: package registries only. Credential paths ${MACOS ? 'fail with "Operation not permitted"' : "look empty or missing"}.${MACOS ? '\n- `mktemp` needs a template: mktemp "$TMPDIR/x.XXXXXX". `ps` does not work, `git init` and `git clone` fail in the session cwd, and what still runs when a command ends is stopped.' : ""}
 - cd, exports and functions do not carry over to the next call; the in-process builtins below are the programs on PATH instead.
 - ${EXCLUDED.map((p) => p.replace(/ \*$/, "")).join(", ")}: outside the sandbox when the line holds nothing else.
 {{- if $sandbox.allowUnsandboxedCommands }}
@@ -128,9 +168,12 @@ type Decision = { kind: "sandbox" | "native" | "unavailable"; approval: unknown 
 
 const expand = (path: string): string => (path.startsWith("~/") ? `${HOME}/${path.slice(2)}` : path);
 const isGlob = (path: string): boolean => /[*?[\]{}\\]/.test(path);
-const isBelow = (path: string, dir: string): boolean => path === dir || path.startsWith(dir === "/" ? "/" : `${dir}/`);
+// macOS ignores the case of a name.
+const fold = (path: string): string => (MACOS ? path.toLowerCase() : path);
+const isBelow = (path: string, dir: string): boolean => `${fold(path)}/`.startsWith(dir === "/" ? "/" : `${fold(dir)}/`);
 const quote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
 
+// Bun also gives the case a name has on disk, which macOS ignores.
 function real(path: string): string {
   try {
     return realpathSync(path);
@@ -161,9 +204,9 @@ const ancestors = (dir: string): string[] => (dir === "/" ? ["/"] : [dir, ...anc
 const PROTECTED = [
   ...[...HOME_GLOBS, ...DENY_WRITE.map(whole).filter(isGlob)].map((pattern) => {
     const [root, rest] = split(pattern);
-    return new Bun.Glob(`${real(root)}/${rest}`);
+    return new Bun.Glob(fold(`${real(root)}/${rest}`));
   }),
-  ...BELOW_CWD.map((pattern) => new Bun.Glob(`/**/${pattern.replace(/^\*\*\//, "")}`)),
+  ...BELOW_CWD.map((pattern) => new Bun.Glob(fold(`/**/${pattern.replace(/^\*\*\//, "")}`))),
 ];
 
 // Missing, or the empty file or directory srt puts there while a command runs.
@@ -191,7 +234,9 @@ function isLink(path: string): boolean {
 async function matches(root: string, pattern: string, signal?: AbortSignal): Promise<string[]> {
   if (isGlob(root)) throw new Error(`sandbox: ${root} would be read as a pattern`);
   if (!existsSync(root)) return [];
-  const proc = Bun.spawn([FD, "--unrestricted", "--absolute-path", "--print0", "--glob", "--full-path", `${root}/${pattern}`, root], {
+  // Left to itself, fd minds the case once the path has a capital, as in /Users.
+  const anyCase = MACOS ? ["--ignore-case"] : [];
+  const proc = Bun.spawn([FD, ...anyCase, "--unrestricted", "--absolute-path", "--print0", "--glob", "--full-path", `${root}/${pattern}`, root], {
     cwd: "/",
     stdin: "ignore",
     stdout: "pipe",
@@ -226,7 +271,8 @@ async function orStop<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
 // .mcp.json) with an empty placeholder, and removes it when its command ends.
 // That lifts the protection from every other command still running there, or
 // makes one that is starting fail. So commands in one directory take turns.
-// Subagents load this file again, hence the global.
+// Subagents load this file again, hence the global. On macOS there is neither
+// a placeholder nor a turn.
 const TURN_WAIT_MS = 120_000;
 const turns: Map<string, Promise<void>> = ((globalThis as any)[Symbol.for("omp-sandbox.turns")] ??= new Map());
 
@@ -260,9 +306,98 @@ async function takeTurn(dir: string, signal?: AbortSignal): Promise<() => void> 
   }
 }
 
+// What macOS knows about the user's processes.
+let system: { pids: () => number[]; mayRead: (pid: number, path: string) => number; own: ReadonlySet<number> } | undefined;
+function macos(): NonNullable<typeof system> {
+  if (system) return system;
+  const { dlopen } = require("bun:ffi");
+  // sandbox_check(pid, operation, type, ...path). On arm64 what follows the
+  // dots goes on the stack, which here starts after eight arguments.
+  const gap: number[] = Array(process.arch === "arm64" ? 5 : 0).fill(0);
+  const { sandbox_check } = dlopen("/usr/lib/system/libsystem_sandbox.dylib", {
+    sandbox_check: { args: ["i32", "ptr", "i32", ...gap.map(() => "i32"), "ptr"], returns: "i32" },
+  }).symbols;
+  const { proc_listpids } = dlopen("/usr/lib/libproc.dylib", {
+    proc_listpids: { args: ["u32", "u32", "ptr", "i32"], returns: "i32" },
+  }).symbols;
+  const READ = Buffer.from("file-read-data\0");
+  const PATH_QUIETLY = 0x40000001;
+  const PROC_UID_ONLY = 4;
+  // omp and what it runs in.
+  const lines = Bun.spawnSync(["/bin/ps", "-axo", "pid=,ppid="]).stdout.toString().trim().split("\n");
+  const parents = new Map(lines.map((line) => line.trim().split(/\s+/).map(Number) as [number, number]));
+  if (!parents.has(process.pid)) throw new Error("sandbox: cannot list the processes");
+  const own = new Set<number>();
+  for (let pid: number | undefined = process.pid; pid && !own.has(pid); pid = parents.get(pid)) own.add(pid);
+  system = {
+    own,
+    pids: () => {
+      const pids = new Int32Array(65536);
+      const size = proc_listpids(PROC_UID_ONLY, process.getuid!(), pids, pids.byteLength);
+      if (size <= 0) throw new Error("sandbox: cannot list the processes");
+      return [...pids.subarray(0, size / 4)];
+    },
+    // 0: yes, 1: no, or there is no such file or process.
+    mayRead: (pid, path) => sandbox_check(pid, READ, PATH_QUIETLY, ...gap, Buffer.from(`${path}\0`)),
+  };
+  return system;
+}
+
+// The processes in the sandbox with this settings file, on macOS, also those
+// that left their session, parent and environment. Each sandbox hides its own
+// settings file, but not the one next to it that no command uses. They are
+// stopped, so any doubt has to end in none: a process of before the launch is
+// never one, and a file that is gone reads as hidden from every program.
+function sandboxed(settings: string, older: ReadonlySet<number>): number[] {
+  const { pids, mayRead, own } = macos();
+  const unused = join(dirname(settings), "0.json");
+  // In this order: one that ends in between reads neither, and is not picked.
+  const found = pids().filter(
+    (pid) => pid > 1 && !own.has(pid) && !older.has(pid) && mayRead(pid, settings) === 1 && mayRead(pid, unused) === 0,
+  );
+  // After the search, as the files can go away during it.
+  if ([settings, unused].some((path) => mayRead(process.pid, path) !== 0)) {
+    throw new Error("sandbox: cannot tell what the command left running");
+  }
+  return found;
+}
+
+// Stop what a command left running. Again, as it may have started more.
+function stopLeftovers(settings: string, older: ReadonlySet<number>): void {
+  for (let round = 0; round < 200; round++) {
+    const left = sandboxed(settings, older);
+    if (left.length === 0) return;
+    for (const pid of left) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // It ended by itself.
+      }
+    }
+    Bun.sleepSync(10);
+  }
+  throw new Error("sandbox: the command left processes running that cannot be stopped");
+}
+
 // Whether a process with this settings file is still there. A call returns
 // before its command ends when that is stopped or goes on in the background.
-function isRunning(settings: string): boolean {
+function isRunning(settings: string, older: ReadonlySet<number>): boolean {
+  if (MACOS) {
+    // A command can put the name in its own arguments, but not leave its
+    // sandbox. When that cannot be told, all that have the name count.
+    let inside = new Set<number>();
+    try {
+      inside = new Set(sandboxed(settings, older));
+    } catch {}
+    try {
+      const ps = Bun.spawnSync(["/bin/ps", "-xwwo", "pid=,command="]);
+      if (ps.exitCode !== 0) return true;
+      const all = ps.stdout.toString().split("\n");
+      return all.some((line) => line.includes(settings) && !inside.has(Number.parseInt(line, 10)));
+    } catch {
+      return true;
+    }
+  }
   return readdirSync("/proc").some((pid) => {
     if (!/^\d+$/.test(pid)) return false;
     try {
@@ -273,8 +408,8 @@ function isRunning(settings: string): boolean {
   });
 }
 
-async function ended(settings: string): Promise<void> {
-  while (isRunning(settings)) await new Promise((resolve) => setTimeout(resolve, 1000).unref());
+async function ended(settings: string, older: ReadonlySet<number>): Promise<void> {
+  while (isRunning(settings, older)) await new Promise((resolve) => setTimeout(resolve, 1000).unref());
 }
 
 // Sockets of the sandboxes this extension starts, in any omp. They lead to a
@@ -287,7 +422,9 @@ const isOwnSocket = (path: string): boolean =>
 // socket can be connected to, and the service behind it is not sandboxed. One
 // that goes away before the mount makes bwrap fail, with its command not run.
 // That is not retried: the output cannot tell it from a command that did run.
+// On macOS srt blocks unix sockets itself.
 function socketPaths(): string[] {
+  if (MACOS) return [];
   const paths = new Set<string>();
   for (const line of readFileSync("/proc/net/unix", "utf8").split("\n")) {
     const at = line.indexOf(" /");
@@ -322,10 +459,13 @@ export default function sandboxExtension(pi: any) {
   let state: string | undefined;
   let problem: string | undefined;
   let checked = false;
-  let count = 0;
+  let count = 1;
   let homeGlobs: Promise<string[]> | undefined;
   // How each call was approved, so that it runs the same way.
   const approved = new Map<string, Decision["kind"]>();
+  // Settings files of commands that may still have a process, on macOS, with
+  // the processes there were before each.
+  const live = new Map<string, ReadonlySet<number>>();
 
   function stateDir(): string {
     if (!state) {
@@ -333,6 +473,10 @@ export default function sandboxExtension(pi: any) {
       mkdirSync(join(state, "tmp")); // the command's
       mkdirSync(join(state, "run")); // srt's own, with its sockets
       mkdirSync(join(state, "settings"));
+      if (MACOS) {
+        mkdirSync(join(state, "bin"));
+        for (const name of ["env", "which"]) symlinkSync(`/usr/bin/${name}`, join(state, "bin", name));
+      }
     }
     return state;
   }
@@ -342,53 +486,70 @@ export default function sandboxExtension(pi: any) {
     if (isBelow(real(HOME), dir)) return `${dir} holds the whole home`;
     // A command could swap the settings of the next one.
     if (state && isBelow(state, dir)) return `${dir} holds the sandbox's own files`;
-    if (dir.split("/").includes(".git")) return `${dir} is inside a git directory`;
+    if (fold(dir).split("/").includes(".git")) return `${dir} is inside a git directory`;
     if (isGlob(dir)) return `${dir} would be read as a pattern`;
     // srt mounts the writable directory back over a hidden one that holds it.
     if (fixed([...DENY_READ, ...DENY_WRITE]).some((path) => isBelow(dir, real(path)))) return `${dir} is protected`;
     const above = ancestors(dir);
-    if (above.some((path) => PROTECTED.some((glob) => glob.match(path)))) return `${dir} is protected`;
+    if (above.some((path) => PROTECTED.some((glob) => glob.match(fold(path))))) return `${dir} is protected`;
     for (const name of [".omp", ".git"]) {
       // srt protects what a link points at, not the link.
       if (isLink(join(dir, name))) return `${join(dir, name)} is a symbolic link`;
     }
-    // Hiding a .git that is not there takes git away from the repository.
-    if (isAbsent(join(dir, ".git")) && above.slice(1).some((path) => !isAbsent(join(path, ".git")))) {
+    // On Linux, hiding a .git that is not there takes git away from the repository.
+    if (!MACOS && isAbsent(join(dir, ".git")) && above.slice(1).some((path) => !isAbsent(join(path, ".git")))) {
       return `${dir} is below the top of its repository`;
     }
     return undefined;
   }
 
-  // The command line that runs `command` in the sandbox, and its settings file.
-  function launch(dir: string, command: string, hidden: readonly string[], sockets: readonly string[]): { line: string; file: string } {
-    for (const path of [NODE, SRT, BWRAP, SOCAT, RIPGREP, FD]) {
-      if (!path || !existsSync(path)) throw new Error(`sandbox: ${path || "bwrap, socat, rg or fd"} is missing`);
+  // The command line that runs `command` in the sandbox, its settings file, and
+  // the processes there are before it, on macOS.
+  function launch(dir: string, command: string, hidden: readonly string[], sockets: readonly string[]) {
+    for (const path of [NODE, SRT, ...(MACOS ? ["/usr/bin/sandbox-exec"] : [BWRAP, SOCAT, RIPGREP]), FD]) {
+      if (!path || !existsSync(path)) throw new Error(`sandbox: ${path || (MACOS ? "fd" : "bwrap, socat, rg or fd")} is missing`);
     }
     const base = stateDir();
     // srt skips a denied path that is not there, and lspmux may start later.
-    mkdirSync(LSP_SHARE, { recursive: true, mode: 0o700 });
+    if (!MACOS) mkdirSync(LSP_SHARE, { recursive: true, mode: 0o700 });
+    const file = join(base, "settings", `${count++}.json`);
+    // Its own settings are hidden so that `sandboxed` knows its processes.
+    const denied = [...fixed(DENY_READ), ...hidden, ...sockets, ...(MACOS ? [file] : [])].map(literal);
     const config = {
-      network: { allowedDomains: ALLOWED_DOMAINS, deniedDomains: [], allowAllUnixSockets: true },
+      network: { allowedDomains: ALLOWED_DOMAINS, deniedDomains: [], allowAllUnixSockets: !MACOS },
       filesystem: {
-        denyRead: [...fixed(DENY_READ), ...hidden, ...sockets].map(literal),
+        denyRead: denied,
         allowRead: [],
         allowWrite: [dir, join(base, "tmp"), ...ALLOW_WRITE.map(expand)],
         // What the working directory hands to a program outside the sandbox:
         // omp loads extensions from .omp, and git, an excluded command, runs
         // the hooks and config of .git, also after it was moved or replaced.
         // This covers the patterns in denyWrite, which srt cannot take.
-        denyWrite: [...fixed(DENY_WRITE), join(dir, ".omp"), join(dir, ".git"), join(base, "settings")],
+        denyWrite: [
+          ...fixed(DENY_WRITE),
+          join(dir, ".omp"),
+          join(dir, ".git"),
+          join(base, "settings"),
+          // bwrap puts an empty file over a hidden one. On macOS the file
+          // itself is there, and could be overwritten, also by the name a
+          // link points at. srt opens /tmp/claude by both of its names.
+          ...(MACOS ? [...denied, ...denied.map(({ path }) => literal(real(path))), "/private/tmp/claude", `${dir}/**/.git`] : []),
+        ],
       },
-      bwrapPath: BWRAP,
-      socatPath: SOCAT,
-      ripgrep: { command: RIPGREP },
+      ...(MACOS ? {} : { bwrapPath: BWRAP, socatPath: SOCAT, ripgrep: { command: RIPGREP } }),
     };
-    const file = join(base, "settings", `${count++}.json`);
     writeFileSync(file, JSON.stringify(config), { mode: 0o600 });
+    if (MACOS) writeFileSync(join(base, "settings", "0.json"), "{}"); // no command's, see `sandboxed`
     const unset = LAUNCHER_UNSET.flatMap((name) => ["-u", name]);
     const tmp = [`TMPDIR=${join(base, "run")}`, `CLAUDE_CODE_TMPDIR=${join(base, "tmp")}`];
-    const argv = ["/usr/bin/env", ...unset, ...tmp, NODE, SRT, "-s", file, "-c", command];
-    return { line: argv.map(quote).join(" "), file };
+    // On macOS srt looks up env and which on PATH before the sandbox starts,
+    // where a command may have planted its own. The command gets PATH as it was.
+    const path = MACOS ? ` ${quote(`PATH=${join(base, "bin")}:`)}"$PATH"` : "";
+    if (MACOS) command = `PATH="\${PATH#*:}"; ${command}`;
+    const argv = [NODE, SRT, "-s", file, "-c", command];
+    const older: ReadonlySet<number> = new Set(MACOS ? macos().pids() : []);
+    if (MACOS) live.set(file, older);
+    return { line: `${["/usr/bin/env", ...unset, ...tmp].map(quote).join(" ")}${path} ${argv.map(quote).join(" ")}`, file, older };
   }
 
   // Why commands cannot be sandboxed here, if so. A sandbox that fails to
@@ -397,11 +558,13 @@ export default function sandboxExtension(pi: any) {
     if (!checked) {
       checked = true;
       try {
-        if (process.platform !== "linux") throw new Error("sandbox: Linux only");
+        if (!MACOS && process.platform !== "linux") throw new Error("sandbox: Linux and macOS only");
         const tmp = join(stateDir(), "tmp");
-        const { line } = launch(tmp, "true", [], []);
+        const { line, file, older } = launch(tmp, "true", [], []);
         const run = Bun.spawnSync(["/bin/sh", "-c", line], { cwd: tmp, stdin: "ignore", timeout: 15_000 });
         if (run.exitCode !== 0) throw new Error(`sandbox: ${run.stderr.toString().trim().slice(0, 300) || "does not start"}`);
+        if (MACOS) stopLeftovers(file, older);
+        live.delete(file);
       } catch (error) {
         problem = error instanceof Error ? error.message : String(error);
       }
@@ -438,6 +601,14 @@ export default function sandboxExtension(pi: any) {
     if (ctx?.hasUI) ctx.ui.setStatus("sandbox", why ? `bash is not sandboxed: ${why.replace(/^sandbox: /, "")}` : undefined);
   });
   const cleanup = () => {
+    for (const [file, older] of live) {
+      try {
+        stopLeftovers(file, older);
+      } catch {
+        // Too late to tell anyone; the others still have to stop.
+      }
+    }
+    live.clear();
     if (state) rmSync(state, { recursive: true, force: true });
     state = undefined;
   };
@@ -474,8 +645,8 @@ export default function sandboxExtension(pi: any) {
       // approved as sandboxed, so a cwd without a sandbox stops it.
       if (!known && kind === "unavailable" && !problem) throw new Error(`sandbox: ${cwdProblem(dir)}`);
       if (kind !== "sandbox") return ctx.invokeTool(rest);
-      const endTurn = await takeTurn(dir, signal);
-      let file: string | undefined;
+      const endTurn = MACOS ? undefined : await takeTurn(dir, signal);
+      let wrapped: ReturnType<typeof launch> | undefined;
       try {
         const why = cwdProblem(dir);
         if (why) throw new Error(`sandbox: ${why}`);
@@ -485,19 +656,43 @@ export default function sandboxExtension(pi: any) {
           homeGlobs = undefined;
           throw error;
         });
+        // On Linux nothing runs below the top of a repository, see cwdProblem.
+        const above = MACOS && isAbsent(join(dir, ".git")) ? ancestors(dir).find((path) => !isAbsent(join(path, ".git"))) : undefined;
+        // A repository that holds the home is too much to search.
+        const top = above && !isBelow(real(HOME), above) ? above : undefined;
         const search = Promise.all([
           homeGlobs,
           expandGlobs(HOME_GLOBS.filter(isWorktree), signal),
-          matches(dir, `{${BELOW_CWD.join(",")}}`, signal),
+          ...[dir, ...(top ? [top] : [])].map((path) => matches(path, `{${BELOW_CWD.join(",")}}`, signal)),
         ]);
         const hidden = (await orStop(search, signal)).flat();
         if (hidden.some((path) => isBelow(dir, real(path)))) throw new Error(`sandbox: ${dir} is protected`);
-        const wrapped = launch(dir, rest.command, hidden, socketPaths());
-        file = wrapped.file;
+        wrapped = launch(dir, rest.command, hidden, socketPaths());
         return await ctx.invokeTool({ ...rest, command: wrapped.line });
       } finally {
-        if (file) void ended(file).then(endTurn);
-        else endTurn();
+        if (wrapped && endTurn) void ended(wrapped.file, wrapped.older).then(endTurn);
+        else endTurn?.();
+        if (wrapped && MACOS) {
+          const { file, older } = wrapped;
+          const stop = () => {
+            stopLeftovers(file, older);
+            live.delete(file);
+          };
+          // The command has run, so its result stands. What cannot be stopped
+          // now is tried again when omp ends.
+          const warn = (error: unknown) => {
+            if (ctx.hasUI) ctx.ui.notify(String(error), "warning");
+          };
+          // It goes on when omp moved it to the background.
+          if (isRunning(file, older)) void ended(file, older).then(stop).catch(warn);
+          else {
+            try {
+              stop();
+            } catch (error) {
+              warn(error);
+            }
+          }
+        }
       }
     },
   });
