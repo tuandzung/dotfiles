@@ -264,6 +264,27 @@ texlab tilt_ls tinymist vacuum" ]
 }
 
 @test "guard.ts blocks symlinks pointing into secret directories, including non-existent leaves" {
+@test "guard.ts knows a secret path by every spelling macOS opens it with" {
+  command -v bun > /dev/null || skip "bun is not installed"
+  [[ "$(uname -s)" == Darwin ]] || skip "macOS only"
+  local path
+  # None of these exists: what does, bun already resolves to its real name.
+  for path in /x/.ENVRC /x/A.Age /x/Secrets/DATA/y /x/ſecrets/data/y "${HOME}/.paẞword-store/x" \
+    "/.nofollow${HOME}/.password-store/x" "/.resolve/1${HOME}/.password-store/x" /.vol/1/2 \
+    "${HOME}/.LOCAL/share/Keyrings/x" \
+    "/System/Volumes/Data${HOME}/.local/share/keyrings/x" "/system/volumes/data${HOME}/.local/share/KEYRINGS/x"; do
+    run run_guard "$(jq -nc --arg p "${path}" '{toolName:"read", input:{path:$p}}')"
+    [ "${status}" -eq 0 ]
+    [ "$(jq -r '.res.block' <<< "${output}")" = "true" ]
+    run run_guard "$(jq -nc --arg c "cat ${path}" '{toolName:"bash", input:{command:$c}}')" false false
+    [ "${status}" -eq 0 ]
+    [ "$(jq -r '.res.block' <<< "${output}")" = "true" ]
+  done
+  run run_guard '{"toolName":"read","input":{"path":"/System/Volumes/Data/x/plain"}}'
+  [ "${status}" -eq 0 ]
+  [ "$(jq -r '.res' <<< "${output}")" = "null" ]
+}
+
   command -v bun > /dev/null || skip "bun is not installed"
   mkdir -p "${TMP}/fake"
   ln -s "${HOME}/.ssh" "${TMP}/fake/link"

@@ -429,11 +429,13 @@ matching_kinds() {
   [[ "$(jq -r .reason <<< "${output}")" == *"guard hook failed"* ]]
 }
 
-@test "guard: macOS opens a path in any case, and by its data volume" {
+@test "guard: macOS opens a path in any case, and by its other names" {
   [[ "$(uname -s)" == Darwin ]] || skip "macOS only"
   local path
   for path in /x/.ENVRC /x/A.Age "${HOME}/.SSH/fake" "${HOME^^}/.ssh/fake" \
-    "/System/Volumes/Data${HOME}/.ssh/fake" "/system/volumes/data${HOME}/.Ssh/fake"; do
+    "/System/Volumes/Data${HOME}/.ssh/fake" "/system/volumes/data${HOME}/.Ssh/fake" \
+    "${HOME}/.ßh/fake" "${HOME}/.sſh/fake" "${HOME}/."$'\xe2\x84\xaa'"ube/fake" "${HOME}/.conﬁg/gh/hosts.yml" \
+    "${HOME}/.sẞ/../.ẞh/fake" "/.nofollow${HOME}/.ssh/fake" "/.Resolve/1${HOME}/.ssh/fake" /.vol/1/2; do
     run_hook guard "$(file_call read_file "${path}")"
     assert_secret deny ""
     run_hook guard "$(command_call "docker run -v ${path}:/x img")"

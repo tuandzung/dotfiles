@@ -47,13 +47,20 @@ const OMP_SELECTOR_RE = /:(?:\d+(?:-\d+)?|-\d+|conflicts)$/;
 
 const DENIED_PATTERNS: readonly string[] = {{ $patterns | uniq | toJson }};
 
+const MACOS = process.platform === "darwin";
+
+// macOS opens a path in any case, with ß for ss and the like. realpath settles
+// that only for what exists. Only the lower case of ẞ has SS as its upper case.
+const macosName = (p: string): string => p.normalize("NFD").toLowerCase().toUpperCase();
+
 function globToRegExp(pattern: string): RegExp {
-  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  const escaped = (MACOS ? macosName(pattern) : pattern).replace(/[.+^${}()|[\]\\]/g, "\\$&");
   const regexStr = escaped.replace(/\*/g, ".*").replace(/\?/g, ".");
   return new RegExp(`^${regexStr}$`);
 }
 
-const DENIED_REGEXES: readonly RegExp[] = DENIED_PATTERNS.map(globToRegExp);
+// In /.vol macOS has every file by its number, which says nothing here.
+const DENIED_REGEXES: readonly RegExp[] = [...DENIED_PATTERNS, "/.vol/*"].map(globToRegExp);
 
 const FILE_TOOLS = new Set([
   "read",
@@ -145,8 +152,9 @@ function isDeniedPath(raw: string, baseDir: string): boolean {
     }
   }
   for (const candidate of candidates) {
+    const name = MACOS ? macosName(candidate) : candidate;
     for (const re of DENIED_REGEXES) {
-      if (re.test(candidate)) return true;
+      if (re.test(name)) return true;
     }
   }
   return false;

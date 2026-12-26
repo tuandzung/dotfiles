@@ -177,8 +177,6 @@ function _first_denied {
   local list lexical physical candidate pattern realpath=realpath
   # The one of macOS knows neither -m nor -s; Homebrew has GNU's as grealpath.
   realpath -ms / &> /dev/null || realpath=grealpath
-  # macOS ignores the case of a path. Every caller runs this in a subshell.
-  [[ "${OSTYPE}" != darwin* ]] || shopt -s nocasematch
   dybatpho::create_temp list ".list"
   # The root is always listed: without a word, realpath fails.
   printf '/\0' > "${list}"
@@ -188,12 +186,24 @@ function _first_denied {
   # symlink loop, which no tool can open either.
   lexical="$(xargs -0 "${realpath}" -ms -- < "${list}" | sort -u)"
   physical="$(xargs -0 "${realpath}" -m -- < "${list}" 2> /dev/null | sort -u || true)"
+  if [[ "${OSTYPE}" == darwin* ]]; then
+    # macOS ignores the case of a path. Every caller runs this in a subshell.
+    # dyshellint disable=BSG146 it is meant for every comparison left in the subshell
+    shopt -s nocasematch
+    # It also takes one letter for two or for another: U+00DF and U+1E9E for
+    # ss, U+017F for s, U+212A for k, U+FB00 to U+FB06 for ff, fi, fl, ffi,
+    # ffl and st. As bytes, so that the locale does not matter. Last, the
+    # prefixes under which it has every path once more.
+    lexical="$(LC_ALL=C sed -E $'s/\xc3\x9f/ss/g;s/\xe1\xba\x9e/ss/g;s/\xc5\xbf/s/g;s/\xe2\x84\xaa/k/g
+      s#^(/\\.nofollow|/\\.resolve/[0-9]+|/system/volumes/data)+/#/#I
+      s/\xef\xac\x80/ff/g;s/\xef\xac\x81/fi/g;s/\xef\xac\x82/fl/g;s/\xef\xac\x83/ffi/g
+      s/\xef\xac\x84/ffl/g;s/\xef\xac\x85/st/g;s/\xef\xac\x86/st/g' <<< "${lexical}"$'\n'"${physical}")"
+  fi
   while IFS= read -r candidate; do
     # Antigravity lets the call through when the hook times out, at 30 s.
     ((SECONDS < 15)) || dybatpho::die "too many paths to check in time"
-    # The other name macOS has for every path of the user's volume.
-    [[ "${candidate}" != /System/Volumes/Data/* ]] || candidate="${candidate:20}"
-    for pattern in "${DENIED_PATHS[@]}"; do
+    # In /.vol macOS has every file by its number, which says nothing here.
+    for pattern in "${DENIED_PATHS[@]}" '/.vol/*'; do
       # The trailing slash is for a directory whose name in the rule is a glob.
       # shellcheck disable=SC2053 # the right side is a pattern on purpose
       if [[ "${candidate}" == ${pattern} ]] \
